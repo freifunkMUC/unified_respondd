@@ -133,6 +133,14 @@ UNIFIED_RESPONDD_CONFIG_FILE=/etc/unified-respondd/unifi.yaml unified-respondd -
 
 It exits with 1 if a controller couldn't be queried, the data of the other controllers is printed anyway.
 
+### Container
+
+`ghcr.io/freifunkmuc/unified-respondd` (tags `main`, `X.Y.Z`, `sha-<commit>`) is built from the [`Dockerfile`](Dockerfile) and runs as UID 65532 with the `unified-respondd` entrypoint. It needs `--cap-add NET_RAW` (the socket is bound to the configured interface) and the config mounted at `/etc/unified-respondd/config.yaml`:
+
+```sh
+docker run --rm --cap-add NET_RAW -v ./config.yaml:/etc/unified-respondd/config.yaml:ro ghcr.io/freifunkmuc/unified-respondd
+```
+
 ## Operations
 
 - **Logging:** Everything is logged to stderr, with systemd to the journal: `journalctl -u unified-respondd@unifi`. Failed controller or nodelist requests are logged as `ERROR`, with several controllers as `Could not fetch the APs of controller <name>`. The query is retried in the next interval. The default level is `INFO`, the sent data (including the contact fields) is only logged at `DEBUG`. The format and level can be changed with `logging_config`.

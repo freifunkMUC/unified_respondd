@@ -1,15 +1,26 @@
 name: Container image
 
+# Pull requests and pushes: build and smoke test. Pushes to main publish the
+# image "main" if its inputs changed, a release tag vX.Y.Z publishes the
+# release. A daily run rebuilds the newest release without cache and publishes
+# it only if the Python dependencies or the pinned base image differ from the
+# published one. Otherwise the digest of the published tags stays as it is.
+# The Dockerfile comes from the checked out ref, the package from the tag.
+
 on:
   push:
     branches:
       - "main"
     tags:
       - "v*"
-      - "[0-9]*"
   pull_request:
     branches:
       - "main"
+  workflow_dispatch:
+  schedule:
+    # Not at minute 0: GitHub delays or drops scheduled runs at the start of
+    # the hour.
+    - cron: "17 4 * * *"
 
 permissions:
   contents: read
@@ -18,60 +29,294 @@ env:
   IMAGE: ghcr.io/freifunkmuc/unified-respondd
 
 jobs:
-  image:
+  decide:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      push: ${{ steps.decide.outputs.push }}
+      check: ${{ steps.decide.outputs.check }}
+      kind: ${{ steps.decide.outputs.kind }}
+      tag: ${{ steps.decide.outputs.tag }}
+      version: ${{ steps.decide.outputs.version }}
+      newest: ${{ steps.decide.outputs.newest }}
+      base_name: ${{ steps.decide.outputs.base_name }}
+      base_digest: ${{ steps.decide.outputs.base_digest }}
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Decide
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # The base image the Dockerfile builds from, and its digest.
+          base_ref=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' Dockerfile | sed -n '1p')
+          base_digest=${base_ref##*@}
+          base_name=${base_ref%@*}
+          case "$base_digest" in sha256:*) ;; *) echo "FROM is not pinned by digest: $base_ref" >&2; exit 1 ;; esac
+
+          release_re='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          newest=$(git tag --list 'v*' --sort=-v:refname | { grep -E "$release_re" || true; } | sed -n '1p')
+
+          # kind main: the current main as 0.0.0.dev0, kind release: the tag
+          # as X.Y.Z. check: publish only if the published image differs.
+          kind=main tag="" build=true push=false check=false
+
+          case "$EVENT" in
+            pull_request)
+              ;;
+            push)
+              if [ "$REF_TYPE" = tag ]; then
+                if grep -Eq "$release_re" <<< "$REF_NAME"; then
+                  kind=release tag=$REF_NAME push=true
+                else
+                  echo "Not a release tag, nothing to do"
+                  build=false
+                fi
+              else
+                inputs=(Dockerfile .dockerignore src pyproject.toml .github/workflows/docker.yml)
+                if [ -z "${BEFORE//0/}" ] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null \
+                   || ! git diff --quiet "$BEFORE" HEAD -- "${inputs[@]}"; then
+                  push=true
+                else
+                  echo "Inputs of the image unchanged: test only, no publish"
+                fi
+              fi
+              ;;
+            workflow_dispatch | schedule)
+              if [ -z "$newest" ]; then
+                echo "No release tag yet"
+                build=false
+              else
+                kind=release tag=$newest check=true
+                # Runs from other branches only test
+                if [ "$REF_NAME" = main ]; then push=true; fi
+              fi
+              ;;
+          esac
+
+          if [ "$kind" = release ]; then version=${tag#v}; else version=0.0.0.dev0; fi
+          {
+            echo "build=$build"
+            echo "push=$push"
+            echo "check=$check"
+            echo "kind=$kind"
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "newest=$([ "$tag" = "$newest" ] && echo true || echo false)"
+            echo "base_name=$base_name"
+            echo "base_digest=$base_digest"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: decide
+    if: needs.decide.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A rebuild from main (daily run) carries the code of the release.
+      - name: Package of the release
+        if: needs.decide.outputs.kind == 'release'
+        env:
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          rm -rf src
+          git archive "$TAG" src pyproject.toml README.md LICENSE LICENSES | tar -x
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Log in to GHCR
-        if: github.event_name == 'push'
+      # Built once for the runner and tested before anything is pushed. The
+      # daily run ignores the cache: a cached "pip install" layer would carry
+      # old dependencies. Its layers go into the cache for the publish job.
+      # Loaded into the local daemon, which cannot hold attestations: no
+      # provenance here, the published build has it.
+      - name: Build for the test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: unified-respondd:test
+          build-args: VERSION=${{ needs.decide.outputs.version }}
+          no-cache: ${{ needs.decide.outputs.check == 'true' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+
+      - name: Smoke test
+        env:
+          VERSION: ${{ needs.decide.outputs.version }}
+        run: tests/container/smoke.sh unified-respondd:test "$VERSION"
+
+      # Dependencies of the rebuild against those of the published image.
+      # A failing "docker run" must not look like "unchanged".
+      - name: Compare with the published image
+        id: compare
+        if: needs.decide.outputs.check == 'true'
+        env:
+          VERSION: ${{ needs.decide.outputs.version }}
+          BASE_DIGEST: ${{ needs.decide.outputs.base_digest }}
+        run: |
+          pip=/opt/unified-respondd/bin/pip
+          changed=true
+          if ! out=$(docker pull --quiet --platform linux/amd64 "$IMAGE:$VERSION" 2>&1); then
+            if grep -qiE 'not found|manifest unknown' <<< "$out"; then
+              echo "Nothing published for $VERSION yet"
+            else
+              echo "Cannot pull $IMAGE:$VERSION: $out" >&2
+              exit 1
+            fi
+          else
+            published=$(docker run --rm --entrypoint "$pip" "$IMAGE:$VERSION" freeze --no-cache-dir --disable-pip-version-check | sort)
+            rebuilt=$(docker run --rm --entrypoint "$pip" unified-respondd:test freeze --no-cache-dir --disable-pip-version-check | sort)
+            built_from=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.base.digest" }}' "$IMAGE:$VERSION")
+            echo "Base digest: published ${built_from:-none}, Dockerfile $BASE_DIGEST"
+            if [ "$published" = "$rebuilt" ] && [ "$built_from" = "$BASE_DIGEST" ]; then
+              echo "up to date"
+              changed=false
+            else
+              diff <(echo "$published") <(echo "$rebuilt") || true
+            fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [decide, build]
+    if: needs.decide.outputs.push == 'true' && (needs.decide.outputs.check != 'true' || needs.build.outputs.changed == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    # Two runs probing the same -rN would overwrite each other's tag.
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Package of the release
+        if: needs.decide.outputs.kind == 'release'
+        env:
+          TAG: ${{ needs.decide.outputs.tag }}
+        run: |
+          rm -rf src
+          git archive "$TAG" src pyproject.toml README.md LICENSE LICENSES | tar -x
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
+          username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # main -> main, tag vX.Y.Z or X.Y.Z -> X.Y.Z, always sha-<short>
+      # The commit of the code in the image, and for a release the first
+      # unused <version>-rN, found by asking the registry. Only a "not found"
+      # answer means the tag is free; any other error fails the job rather
+      # than risk overwriting an immutable tag.
+      - name: Revision and rebuild number
+        id: rebuild
+        env:
+          KIND: ${{ needs.decide.outputs.kind }}
+          TAG: ${{ needs.decide.outputs.tag }}
+          VERSION: ${{ needs.decide.outputs.version }}
+        run: |
+          if [ "$KIND" = release ]; then rev=$(git rev-parse "$TAG^{commit}"); else rev=$(git rev-parse HEAD); fi
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
+          echo "short=${rev:0:7}" >> "$GITHUB_OUTPUT"
+          n=0
+          if [ "$KIND" = release ]; then
+            n=1
+            while true; do
+              if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION-r$n" 2>&1); then
+                n=$((n + 1))
+              elif grep -qiE 'not found|manifest unknown' <<< "$out"; then
+                break
+              else
+                echo "Cannot probe $IMAGE:$VERSION-r$n: $out" >&2
+                exit 1
+              fi
+            done
+          fi
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
       - name: Docker meta
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE }}
+          # main and sha-<commit> follow the code of main. A release has
+          # <version>, latest (only the newest release) and <version>-<date>,
+          # which move with every rebuild (the last one to the last build of
+          # that day), and <version>-rN, which stays.
+          flavor: latest=false
           tags: |
-            type=ref,event=branch
-            type=semver,pattern={{version}}
-            type=sha,format=short
+            type=raw,value=main,enable=${{ needs.decide.outputs.kind == 'main' }}
+            type=raw,value=${{ needs.decide.outputs.version }},enable=${{ needs.decide.outputs.kind == 'release' }}
+            type=raw,value=${{ needs.decide.outputs.version }}-r${{ steps.rebuild.outputs.n }},enable=${{ needs.decide.outputs.kind == 'release' }}
+            type=raw,value=${{ needs.decide.outputs.version }}-${{ steps.rebuild.outputs.date }},enable=${{ needs.decide.outputs.kind == 'release' }}
+            type=raw,value=latest,enable=${{ needs.decide.outputs.kind == 'release' && needs.decide.outputs.newest == 'true' }}
+            type=raw,value=sha-${{ steps.rebuild.outputs.short }},enable=${{ needs.decide.outputs.kind == 'main' }}
+          labels: |
+            org.opencontainers.image.title=unified_respondd
+            org.opencontainers.image.description=Sends the APs of a WiFi controller (UniFi, Omada, UISP) to respondd queriers
+            org.opencontainers.image.version=${{ needs.decide.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.rebuild.outputs.revision }}
+            org.opencontainers.image.vendor=${{ github.repository_owner }}
+            org.opencontainers.image.licenses=GPL-3.0-only AND MIT
+            org.opencontainers.image.base.name=${{ needs.decide.outputs.base_name }}
+            org.opencontainers.image.base.digest=${{ needs.decide.outputs.base_digest }}
 
-      # The package version comes from the tag, other builds are 0.0.0.dev0
-      - name: Package version
-        id: version
-        env:
-          REF: ${{ github.ref }}
-        run: |
-          case "$REF" in
-            refs/tags/*) v="${REF#refs/tags/}"; echo "version=${v#v}" >> "$GITHUB_OUTPUT" ;;
-            *) echo "version=0.0.0.dev0" >> "$GITHUB_OUTPUT" ;;
-          esac
-
+      # The layers of the tested build come from the builder's cache; only
+      # the second architecture is built here.
       - name: Build and push
+        id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/amd64
-          push: ${{ github.event_name == 'push' }}
-          build-args: VERSION=${{ steps.version.outputs.version }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: VERSION=${{ needs.decide.outputs.version }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          provenance: true
-          sbom: true
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

@@ -135,11 +135,34 @@ It exits with 1 if a controller couldn't be queried, the data of the other contr
 
 ### Container
 
-`ghcr.io/freifunkmuc/unified-respondd` (tags `main`, `X.Y.Z`, `sha-<commit>`) is built from the [`Dockerfile`](Dockerfile) and runs as UID 65532 with the `unified-respondd` entrypoint. It needs `--cap-add NET_RAW` (the socket is bound to the configured interface) and the config mounted at `/etc/unified-respondd/config.yaml`:
+`ghcr.io/freifunkmuc/unified-respondd` is built from the [`Dockerfile`](Dockerfile) for `linux/amd64` and `linux/arm64`, runs as UID 65532 and has the `unified-respondd` entrypoint with all backends installed. The config is read from `/etc/unified-respondd/config.yaml`, the socket is bound to the configured interface and needs `NET_RAW`:
 
-```sh
-docker run --rm --cap-add NET_RAW -v ./config.yaml:/etc/unified-respondd/config.yaml:ro ghcr.io/freifunkmuc/unified-respondd
+| Tag | Content |
+|-----|---------|
+| `X.Y.Z` | Release `vX.Y.Z`, rebuilt daily if its dependencies or the base image have changed |
+| `X.Y.Z-rN` | A build of that release, never overwritten |
+| `X.Y.Z-YYYYMMDD` | The last build of that day |
+| `latest` | The newest release |
+| `main` | The current `main`, version `0.0.0.dev0` |
+| `sha-<commit>` | The build of that commit, never overwritten |
+
+Pin the digest of a version for reproducible deployments (`image: ghcr.io/freifunkmuc/unified-respondd:X.Y.Z@sha256:…`), builds are published with provenance and SBOM attestations. A compose service:
+
+```yaml
+services:
+  unified-respondd:
+    image: ghcr.io/freifunkmuc/unified-respondd:X.Y.Z
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ./config.yaml:/etc/unified-respondd/config.yaml:ro
+    restart: unless-stopped
 ```
+
+`tests/container/smoke.sh <image> [version]` starts an image like this against a stand-in controller. The workflow runs it before anything is published.
 
 ## Operations
 

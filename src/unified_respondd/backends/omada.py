@@ -9,6 +9,7 @@ from geopy.geocoders import Nominatim
 from unified_respondd import logger
 from unified_respondd.backends._omada_api import Omada
 from unified_respondd.backends.common import (
+    check_ssl_verify,
     get_location_by_address,
     get_offloader,
     scrape,
@@ -50,7 +51,7 @@ class ControllerConfig:
             offloader_mac=cfg["offloader_mac"],
             nodelist=cfg["nodelist"],
             fallback_domain=cfg.get("fallback_domain", "omada_respondd_fallback"),
-            ssl_verify=cfg["ssl_verify"],
+            ssl_verify=check_ssl_verify(cfg["ssl_verify"]),
         )
 
 
@@ -59,12 +60,19 @@ def get_client_count_for_ap(clients, cfg):
     client5_count = 0
     client24_count = 0
     for client in clients:
-        if re.search(cfg.ssid_regex, client.get("ssid", ""), re.IGNORECASE):
-            if client.get("channel", 0) > 14:
+        if re.search(cfg.ssid_regex, client.get("ssid") or "", re.IGNORECASE):
+            if (client.get("channel") or 0) > 14:
                 client5_count += 1
             else:
                 client24_count += 1
     return client24_count + client5_count, client24_count, client5_count
+
+
+def is_connected(ap):
+    """Category 1 is connected, others are offline, pending, heartbeat missed, isolated."""
+    if ap.get("statusCategory") is not None:
+        return ap["statusCategory"] == 1
+    return 10 <= _to_int(ap.get("status")) < 20
 
 
 def _to_float(value, default=0.0):
@@ -110,7 +118,7 @@ def _extract_loadavg(ap, more_ap_infos):
     if 0.0 <= cpu_util <= 100.0:
         return cpu_util / 100.0
 
-    return 0.0
+    return None
 
 
 def _extract_memory(ap, more_ap_infos):
@@ -141,7 +149,7 @@ def _extract_memory(ap, more_ap_infos):
             mem_buffer = 0
 
     if mem_total <= 0:
-        mem_total = 100 * 1024
+        return None, None, None
     mem_total = max(mem_total, 1024)
 
     mem_used = min(max(mem_used, 0), mem_total)
@@ -196,7 +204,7 @@ def get_aps(cb, cfg, ffnodes):
         for ap in aps_for_site:
             if (
                 ap.get("name", None) is not None
-                and (ap.get("status", 0) != 0 and ap.get("status", 0) != 20)
+                and is_connected(ap)
                 and ap.get("type") == "ap"
             ):
                 try:

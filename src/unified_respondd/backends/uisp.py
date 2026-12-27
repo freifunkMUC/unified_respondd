@@ -1,5 +1,5 @@
 import dataclasses
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from requests import get as rget
 
@@ -45,7 +45,7 @@ def scrape(url, token):
 def get_hostname(json):
     """returns name of device"""
     try:
-        return json["identification"]["hostname"]
+        return json["identification"]["hostname"] or ""
     except Exception:
         return ""
 
@@ -53,7 +53,7 @@ def get_hostname(json):
 def get_mac(json):
     """returns name of device"""
     try:
-        return json["identification"]["mac"]
+        return json["identification"]["mac"] or ""
     except Exception:
         return ""
 
@@ -61,33 +61,21 @@ def get_mac(json):
 def get_location(json):
     """returns location of device"""
     try:
-        return json.get("location").get("latitude", 0), json.get("location").get(
-            "longitude", 0
-        )
+        location = json["location"]
+        return location["latitude"] or 0, location["longitude"] or 0
     except Exception:
         return 0, 0
 
 
-def get_apDevice(json, links):
-    """returns apDevice"""
-    if links:
-        for link in links:
-            if link["from"]["device"]["identification"]["name"] == get_hostname(json):
-                try:
-                    return link["to"]["device"]["identification"]["name"]
-                except Exception:
-                    return ""
-
-
 def get_firmware(json):
-    """returns the firmware version"""
+    """returns the firmware version, empty if UISP does not know it"""
     try:
         fw = json.get("identification", {}).get("firmwareVersion")
         if fw:
             return str(fw)
-        return "unknown"
+        return ""
     except Exception:
-        return "unknown"
+        return ""
 
 
 def get_model(json):
@@ -130,8 +118,8 @@ def get_device_status(json):
         return "unknown"
 
 
-def get_uptime(json, interfaces: Any = None, stations: Any = None):
-    """returns the uptime from overview, interfaces (serviceUptime), or P2P link stations"""
+def get_uptime(json, interfaces: Any = None):
+    """returns the uptime from overview or interfaces (serviceUptime)"""
     try:
         overview = json.get("overview", {})
         uptime = overview.get("uptime")
@@ -139,9 +127,6 @@ def get_uptime(json, interfaces: Any = None, stations: Any = None):
             uptime = overview.get("serviceUptime")
         if uptime is None:
             uptime = get_uptime_from_interfaces(interfaces)
-        if uptime is None:
-            uptime = get_uptime_from_station(stations)
-
         if uptime is None:
             return None
 
@@ -209,22 +194,6 @@ def get_device_interfaces(cfg, device_id: str):
     return None
 
 
-def get_device_stations(cfg, device_id: str):
-    """Get P2P link stations for airFiber/wireless devices.
-
-    Returns list of station objects with uptime, rxBytes, txBytes, signal, etc.
-    These are remote link endpoints (connections to other devices).
-    """
-    if not device_id:
-        return None
-    stations = scrape(
-        cfg.controller_url + f"/devices/aircubes/{device_id}/stations", cfg.token
-    )
-    if isinstance(stations, list):
-        return stations
-    return None
-
-
 def _get_latest_series_value(series: Any) -> Optional[float]:
     if not isinstance(series, list) or not series:
         return None
@@ -232,69 +201,6 @@ def _get_latest_series_value(series: Any) -> Optional[float]:
         if isinstance(item, dict) and item.get("y") is not None:
             return _as_float(item.get("y"), 0.0)
     return None
-
-
-def _get_latest_metric_value(metric: Any) -> Optional[float]:
-    if isinstance(metric, dict):
-        for key in ("sum", "avg", "max", "min"):
-            value = _get_latest_series_value(metric.get(key))
-            if value is not None:
-                return value
-    return None
-
-
-def get_traffic_bytes(stats: Any) -> Tuple[Optional[int], Optional[int]]:
-    if not isinstance(stats, dict):
-        return None, None
-
-    total_tx = 0.0
-    total_rx = 0.0
-    tx_found = False
-    rx_found = False
-
-    interfaces = stats.get("interfaces", [])
-    if isinstance(interfaces, list):
-        for interface in interfaces:
-            if not isinstance(interface, dict):
-                continue
-
-            tx_value = _get_latest_metric_value(interface.get("txBytes"))
-            if tx_value is not None:
-                total_tx += max(0.0, tx_value)
-                tx_found = True
-
-            rx_value = _get_latest_metric_value(interface.get("rxBytes"))
-            if rx_value is not None:
-                total_rx += max(0.0, rx_value)
-                rx_found = True
-
-    return (
-        int(round(total_tx)) if tx_found else None,
-        int(round(total_rx)) if rx_found else None,
-    )
-
-
-def get_traffic_bytes_from_overview(json: Any) -> Tuple[Optional[int], Optional[int]]:
-    """returns traffic byte counters from device overview when available"""
-    overview = json.get("overview", {}) if isinstance(json, dict) else {}
-
-    tx_raw = overview.get("txBytes")
-    rx_raw = overview.get("rxBytes")
-
-    tx = None
-    rx = None
-
-    if tx_raw is not None:
-        tx_value = _as_int(tx_raw, -1)
-        if tx_value >= 0:
-            tx = tx_value
-
-    if rx_raw is not None:
-        rx_value = _as_int(rx_raw, -1)
-        if rx_value >= 0:
-            rx = rx_value
-
-    return tx, rx
 
 
 def get_loadavg(json, stats: Any = None):
@@ -355,61 +261,6 @@ def get_uptime_from_interfaces(interfaces: Any) -> Optional[int]:
     return None
 
 
-def get_uptime_from_station(stations: Any) -> Optional[int]:
-    """Extract uptime from primary P2P link station.
-
-    Station uptime is already in seconds (unlike overview.uptime which may be in ms).
-    """
-    if not isinstance(stations, list) or not stations:
-        return None
-
-    # Take first active station
-    station = stations[0]
-    if not isinstance(station, dict):
-        return None
-
-    uptime_sec = _as_int(station.get("uptime"), 0)
-    if uptime_sec <= 0:
-        return None
-
-    # Reject implausible values (>5 years)
-    if uptime_sec > 5 * 365 * 24 * 60 * 60:
-        return None
-
-    return uptime_sec
-
-
-def get_traffic_bytes_from_station(
-    stations: Any,
-) -> Tuple[Optional[int], Optional[int]]:
-    """Extract rxBytes/txBytes from primary P2P link station."""
-    if not isinstance(stations, list) or not stations:
-        return None, None
-
-    station = stations[0]
-    if not isinstance(station, dict):
-        return None, None
-
-    tx = (
-        _as_int(station.get("txBytes"), -1)
-        if station.get("txBytes") is not None
-        else None
-    )
-    rx = (
-        _as_int(station.get("rxBytes"), -1)
-        if station.get("rxBytes") is not None
-        else None
-    )
-    return tx, rx
-
-
-def get_link_count(stations: Any) -> Optional[int]:
-    """Count number of active P2P links."""
-    if not isinstance(stations, list):
-        return None
-    return len(stations) if stations else None
-
-
 def get_cpu_percent(json):
     """returns CPU usage in percent from 0..100"""
     raw = json.get("overview", {}).get("cpu")
@@ -440,115 +291,91 @@ def get_client_total(json):
     return None
 
 
+def get_links(links):
+    """returns the ids of the devices each device id has an active link to"""
+    neighbours = {}
+    for link in links if isinstance(links, list) else []:
+        try:
+            if link.get("state", "active") != "active":
+                continue
+            ends = [
+                link[end]["device"]["identification"]["id"] for end in ("from", "to")
+            ]
+        except (AttributeError, KeyError, TypeError):  # one end is not a device
+            continue
+        for device_id, neighbour in (ends, reversed(ends)):
+            if neighbour not in neighbours.setdefault(device_id, []):
+                neighbours[device_id].append(neighbour)
+    return neighbours
+
+
+def get_accesspoint(device, cfg):
+    """returns the Accesspoint for a device. What UISP does not know stays empty.
+    There is no traffic: for airFiber UISP swaps the counters of both ends of the
+    link from one answer to the next, so they are useless for a graph."""
+    device_id = get_device_id(device)
+    device_type = get_device_type(device).lower()
+    overview = device.get("overview") or {}
+
+    # UISP has no telemetry of blackBox (third party) devices
+    stats = interfaces = None
+    if device_type != "blackbox":
+        if overview.get("cpu") is None:
+            stats = get_device_statistics(cfg, device_id, "hour")
+        if overview.get("uptime") is None and overview.get("serviceUptime") is None:
+            interfaces = get_device_interfaces(cfg, device_id)
+
+    # The station of an airFiber is the other end of the link, not a client
+    client_total = get_client_total(device) if device_type != "airfiber" else None
+    loadavg = get_loadavg(device, stats)
+    ram_used_percent = get_ram_used_percent(device)
+    latitude, longitude = get_location(device)
+    return Accesspoint(
+        name=get_hostname(device),
+        mac=get_mac(device),
+        latitude=float(latitude),
+        longitude=float(longitude),
+        domain_code=cfg.fallback_domain,
+        firmware=get_firmware(device),
+        firmware_base="UISP",
+        model=get_model(device),
+        uptime=get_uptime(device, interfaces),
+        load_avg=round(loadavg, 2) if loadavg is not None else None,
+        # Meshviewer computes the memory usage from total/free/buffers,
+        # UISP only reports the usage in percent.
+        mem_total=100 * 1024 if ram_used_percent is not None else None,
+        mem_used=ram_used_percent * 1024 if ram_used_percent is not None else None,
+        mem_buffer=0 if ram_used_percent is not None else None,
+        client_count=client_total,
+        client_count24=0 if client_total is not None else None,
+        client_count5=0 if client_total is not None else None,
+    )
+
+
 def get_infos(cfg):
-    aps = Accesspoints(accesspoints=[])
-    neighbour_names = {}
     devices = scrape(cfg.controller_url + "/devices", cfg.token)
     if not isinstance(devices, list):
         return None  # the error is logged by scrape
-    if devices:
-        links = scrape(cfg.controller_url + "/data-links", cfg.token)
-        for device in devices:
-            hostname = get_hostname(device)
-            if "Router" not in hostname:
-                # Skip disconnected devices
-                device_status = get_device_status(device)
-                if device_status == "disconnected":
-                    continue
+    accesspoints = {}
+    for device in devices:
+        try:
+            if "Router" in get_hostname(device) or not get_mac(device):
+                continue
+            if get_device_status(device) != "active":
+                continue
+            accesspoints[get_device_id(device)] = get_accesspoint(device, cfg)
+        except Exception as ex:
+            logger.error("Skipping device %s: %r", get_device_id(device), ex)
 
-                device_id = get_device_id(device)
-                device_type = get_device_type(device)
-
-                # Fetch additional data sources
-                stats = (
-                    get_device_statistics(cfg, device_id, "hour") if device_id else None
-                )
-                interfaces = (
-                    get_device_interfaces(cfg, device_id) if device_id else None
-                )
-                stations = get_device_stations(cfg, device_id) if device_id else None
-
-                # Multi-tier fallback for traffic bytes
-                tx_bytes, rx_bytes = get_traffic_bytes(stats)
-                if tx_bytes is None or rx_bytes is None:
-                    tx_station, rx_station = get_traffic_bytes_from_station(stations)
-                    if tx_bytes is None:
-                        tx_bytes = tx_station
-                    if rx_bytes is None:
-                        rx_bytes = rx_station
-                if tx_bytes is None or rx_bytes is None:
-                    tx_overview, rx_overview = get_traffic_bytes_from_overview(device)
-                    if tx_bytes is None:
-                        tx_bytes = tx_overview
-                    if rx_bytes is None:
-                        rx_bytes = rx_overview
-
-                # Multi-tier fallback for client count: use link count for P2P devices
-                client_total = get_client_total(device)
-                if client_total is None and stations is not None:
-                    client_total = get_link_count(stations)
-
-                uptime = get_uptime(device, interfaces, stations)
-                loadavg = get_loadavg(device, stats)
-                ram_used_percent = get_ram_used_percent(device)
-
-                # Some UISP devices are blackBox/inventory-only and do not expose
-                # telemetry. For these, emit safe defaults so they appear online
-                # (not offline) in meshviewer.
-                if (
-                    uptime is None
-                    and ram_used_percent is None
-                    and loadavg is None
-                    and tx_bytes is None
-                    and rx_bytes is None
-                    and client_total is None
-                    and str(device_type).lower() == "blackbox"
-                ):
-                    logger.debug(
-                        "Emitting safe defaults for %s (%s): blackBox with no telemetry",
-                        hostname,
-                        get_mac(device),
-                    )
-
-                if tx_bytes is not None or rx_bytes is not None:
-                    tx_bytes = tx_bytes if tx_bytes is not None else 0
-                    rx_bytes = rx_bytes if rx_bytes is not None else 0
-
-                ap = Accesspoint(
-                    name=hostname,
-                    mac=get_mac(device),
-                    latitude=float(get_location(device)[0]),
-                    longitude=float(get_location(device)[1]),
-                    domain_code=cfg.fallback_domain,
-                    firmware=get_firmware(device),
-                    firmware_base="UISP",
-                    model=get_model(device),
-                    uptime=uptime if uptime is not None else 0,
-                    load_avg=round(loadavg, 2) if loadavg is not None else 0.0,
-                    # Meshviewer computes the memory usage from total/free/buffers,
-                    # UISP only reports the usage in percent.
-                    mem_total=100 * 1024,
-                    mem_used=(ram_used_percent or 0) * 1024,
-                    mem_buffer=0,
-                    tx_bytes=tx_bytes,
-                    rx_bytes=rx_bytes,
-                    client_count=client_total,
-                    client_count24=0 if client_total is not None else None,
-                    client_count5=0 if client_total is not None else None,
-                )
-                aps.accesspoints.append(ap)
-                neighbour_names[ap.mac] = get_apDevice(device, links)
-
-    # UISP links devices by name, respondd by MAC
-    for ap in aps.accesspoints:
-        neighbour_name = neighbour_names[ap.mac]
-        if neighbour_name is not None:
+    if accesspoints:
+        links = get_links(scrape(cfg.controller_url + "/data-links", cfg.token))
+        for device_id, ap in accesspoints.items():
             ap.neighbour_macs = [
-                neighbour.mac
-                for neighbour in aps.accesspoints
-                if neighbour.name == neighbour_name
+                accesspoints[neighbour].mac
+                for neighbour in links.get(device_id, [])
+                if neighbour in accesspoints
             ]
-    return aps
+    return Accesspoints(accesspoints=list(accesspoints.values()))
 
 
 def main():

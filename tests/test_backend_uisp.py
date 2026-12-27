@@ -11,10 +11,9 @@ from unified_respondd.backends.uisp import (
     ControllerConfig,
     get_client_total,
     get_infos,
-    get_link_count,
+    get_links,
     get_loadavg,
     get_model,
-    get_traffic_bytes,
     get_uptime,
     get_uptime_from_interfaces,
 )
@@ -44,10 +43,11 @@ def device(i, name, overview=None, **identification):
     }
 
 
-def link(a, b):
+def link(a, b, state="active"):
     return {
-        "from": {"device": {"identification": {"name": a}}},
-        "to": {"device": {"identification": {"name": b}}},
+        "from": {"device": {"identification": {"id": a, "name": "some alias"}}},
+        "to": {"device": {"identification": {"id": b, "name": "some alias"}}},
+        "state": state,
     }
 
 
@@ -58,16 +58,8 @@ DEVICES = [
     device(4, "Router-1"),
     device(5, "OFF", {"status": "disconnected"}),
 ]
-LINKS = [link("AF-A", "AF-B"), link("AF-B", "AF-A")]
-STATS = {
-    "d1": {
-        "interfaces": [
-            {"txBytes": {"avg": series(1, 100)}, "rxBytes": {"avg": series(2, 200)}}
-        ]
-    },
-    "d2": {"utilization": {"avg": series(0.2, 0.456)}},
-}
-STATIONS = {"d2": [{"uptime": 4000, "txBytes": 300, "rxBytes": 400}]}
+LINKS = [link("d1", "d2"), link("d5", "d1", "disconnected")]
+STATS = {"d2": {"utilization": {"avg": series(0.2, 0.456)}}}
 
 
 @pytest.fixture
@@ -97,8 +89,6 @@ def api():
             return STATS.get(parts[2], "")
         if path.endswith("/interfaces"):
             return ""
-        if path.endswith("/stations"):
-            return STATIONS.get(parts[3], "")
         raise AssertionError(url)
 
     with patch.object(uisp, "scrape", fake_scrape):
@@ -168,18 +158,6 @@ class TestHelpers:
         assert get_uptime_from_interfaces(interfaces) == 5000
         assert get_uptime({"overview": {}}, interfaces=interfaces) == 5000
 
-    def test_traffic_bytes_sums_latest_values(self):
-        stats = {
-            "interfaces": [
-                {"txBytes": {"avg": series(1, 100)}, "rxBytes": {"sum": series(7)}},
-                {"txBytes": {"max": series(5)}, "rxBytes": {}},
-            ]
-        }
-        assert get_traffic_bytes(stats) == (105, 7)
-
-    def test_traffic_bytes_without_stats(self):
-        assert get_traffic_bytes(None) == (None, None)
-
     def test_loadavg_from_cpu(self):
         assert get_loadavg({"overview": {"cpu": 150}}) == 1.0
 
@@ -194,9 +172,20 @@ class TestHelpers:
         assert get_client_total({"overview": {"linkStationsCount": 3}}) == 3
         assert get_client_total({"overview": {}}) is None
 
-    def test_link_count(self):
-        assert get_link_count([{}, {}]) == 2
-        assert get_link_count([]) is None
+    def test_links(self):
+        links = [
+            link("a", "b"),
+            link("c", "a"),
+            link("b", "a"),
+            link("a", "gone", "disconnected"),
+            {"from": {"device": None}, "to": {}},
+            None,
+        ]
+        assert get_links(links) == {"a": ["b", "c"], "b": ["a"], "c": ["a"]}
+
+    @pytest.mark.parametrize("links", ["", None, {"error": "x"}])
+    def test_no_links(self, links):
+        assert get_links(links) == {}
 
 
 class TestGetInfos:
@@ -214,25 +203,54 @@ class TestGetInfos:
         assert ap.uptime == 1000
         assert ap.load_avg == 0.2
         assert (ap.mem_total, ap.mem_used, ap.mem_buffer) == (102400, 51200, 0)
-        assert (ap.tx_bytes, ap.rx_bytes) == (100, 200)
-        assert (ap.client_count, ap.client_count24, ap.client_count5) == (1, 0, 0)
+        assert (ap.tx_bytes, ap.rx_bytes) == (None, None)
+        assert ap.client_count is None  # the station is the other end of the link
         assert ap.domain_code == "uisp_respondd_fallback"
 
-    def test_device_with_station_telemetry(self, cfg, api):
+    def test_device_without_overview_telemetry(self, cfg, api):
         ap = get_infos(cfg).accesspoints[1]
         assert ap.load_avg == 0.46
-        assert (ap.tx_bytes, ap.rx_bytes) == (300, 400)
-        assert ap.client_count == 1  # one link station
+        assert ap.uptime is None
 
-    def test_blackbox_without_telemetry(self, cfg, api):
+    def test_clients_of_an_access_point(self, cfg, api):
+        api["devices"] = [device(6, "AP", {"stationsCount": 4}, type="airMax")]
+        [ap] = get_infos(cfg).accesspoints
+        assert (ap.client_count, ap.client_count24, ap.client_count5) == (4, 0, 0)
+
+    def test_blackbox_values_are_not_invented(self, cfg, api):
         ap = get_infos(cfg).accesspoints[2]
         assert ap.model == "blackBox"
-        assert ap.firmware == "unknown"
-        assert ap.uptime == 0
-        assert ap.load_avg == 0.0
-        assert (ap.mem_total, ap.mem_used) == (102400, 0)
-        assert (ap.tx_bytes, ap.rx_bytes) == (None, None)
-        assert ap.client_count is None
+        assert ap.firmware == ""
+        assert (ap.uptime, ap.load_avg, ap.mem_total) == (None, None, None)
+        assert (ap.tx_bytes, ap.client_count) == (None, None)
+        assert not [path for path in api["requests"] if "d3" in path]
+
+    @pytest.mark.parametrize(
+        "broken",
+        [
+            {"identification": {"mac": None}},
+            {"identification": {"hostname": None, "mac": None}},
+            {"identification": None},
+            {"overview": None},
+            {"overview": {"status": "unauthorized"}},
+            {"location": {"latitude": "x", "longitude": 1}},
+            None,
+        ],
+    )
+    def test_odd_device_costs_only_itself(self, cfg, api, broken):
+        if broken is not None:
+            odd = device(7, "ODD")
+            for key, value in broken.items():
+                odd[key] = {**odd[key], **value} if value else value
+            broken = odd
+        api["devices"].insert(0, broken)
+        aps = get_infos(cfg).accesspoints
+        assert [ap.name for ap in aps] == ["AF-A", "AF-B", "BB"]
+
+    def test_device_without_location(self, cfg, api):
+        api["devices"][0]["location"] = {"latitude": None, "longitude": None}
+        ap = get_infos(cfg).accesspoints[0]
+        assert (ap.latitude, ap.longitude) == (0, 0)
 
     def test_neighbours_by_link(self, cfg, api):
         aps = get_infos(cfg).accesspoints
@@ -245,7 +263,7 @@ class TestGetInfos:
         assert api["requests"].count("/data-links") == 1
 
     def test_link_to_unknown_device(self, cfg, api):
-        api["links"] = [link("AF-A", "GONE")]
+        api["links"] = [link("d1", "GONE")]
         assert get_infos(cfg).accesspoints[0].neighbour_macs == []
 
     def test_no_devices(self, cfg, api):

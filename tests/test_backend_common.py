@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from unified_respondd.backends import common
 from unified_respondd.backends.common import (
     get_location_by_address,
     get_offloader,
@@ -14,6 +15,11 @@ from unified_respondd.backends.common import (
 
 class TestGetLocationByAddress:
     """Test the get_location_by_address function."""
+
+    @pytest.fixture(autouse=True)
+    def no_known_locations(self):
+        with patch.dict(common._locations, clear=True):
+            yield
 
     def test_valid_point_string(self):
         """Test with a valid point string (lat, lon)."""
@@ -36,20 +42,34 @@ class TestGetLocationByAddress:
         assert lon == "11.5820"
         mock_sleep.assert_called_once_with(1)
 
+    @pytest.mark.parametrize("address", ["Weg 3 5", "Hauptstr. 5 12"])
     @patch("unified_respondd.backends.common.time.sleep")
-    @patch("unified_respondd.backends.common.get_location_by_address")
-    def test_geocoding_failure_recursion(self, mock_get_location, mock_sleep):
-        """Test recursion when geocoding fails."""
-        address = "Invalid Address"
+    def test_street_numbers_are_no_coordinates(self, mock_sleep, address):
         app = Mock()
-        app.geocode.side_effect = Exception("Geocoding failed")
+        app.geocode.return_value = Mock(raw={"lat": "48.1", "lon": "11.5"})
+        assert get_location_by_address(address, app) == ("48.1", "11.5")
 
-        # Mock the recursive call to avoid infinite recursion in test
-        mock_get_location.return_value = (0.0, 0.0)
+    @patch("unified_respondd.backends.common.time")
+    def test_answers_are_kept(self, time):
+        time.monotonic.return_value = 0
+        app = Mock()
+        app.geocode.return_value = None
+        for now, calls in ((0, 1), (86399, 1), (86400, 2)):
+            time.monotonic.return_value = now
+            with pytest.raises(ValueError):
+                get_location_by_address("Nowhere", app)
+            assert app.geocode.call_count == calls
 
-        # Call the mocked version
-        result = mock_get_location(address, app)
-        assert result == (0.0, 0.0)
+    @patch("unified_respondd.backends.common.time")
+    def test_errors_are_retried_later(self, time):
+        time.monotonic.return_value = 0
+        app = Mock()
+        app.geocode.side_effect = Exception("timeout")
+        for now, calls in ((0, 3), (3599, 3), (3600, 6)):
+            time.monotonic.return_value = now
+            with pytest.raises(ValueError):
+                get_location_by_address("Munich", app)
+            assert app.geocode.call_count == calls
 
 
 class TestScrape:
@@ -105,3 +125,9 @@ class TestGetOffloader:
     def test_no_nodelist(self):
         mac, node_id, node = get_offloader({"Site": "02:00:00:00:00:01"}, None, "Site")
         assert (mac, node_id, node) == ("02:00:00:00:00:01", None, {})
+
+    def test_case_of_the_mac_does_not_matter(self):
+        nodes = {"nodes": [{"mac": "02:00:00:00:00:AA", "domain": "x"}]}
+        mac, node_id, node = get_offloader({"s": "02:00:00:00:00:Aa"}, nodes, "s")
+        assert (mac, node_id) == ("02:00:00:00:00:aa", "0200000000aa")
+        assert node["domain"] == "x"

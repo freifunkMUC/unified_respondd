@@ -557,3 +557,71 @@ class TestGetInfos:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def ap(mac, **kwargs):
+    return {
+        "name": mac[-2:],
+        "mac": mac,
+        "state": 1,
+        "type": "uap",
+        "vap_table": [{"essid": "freifunk", "channel": 6, "radio": "ng"}],
+        **kwargs,
+    }
+
+
+@pytest.fixture
+def controller():
+    with (
+        patch("unified_respondd.backends.unifi.scrape", return_value={"nodes": []}),
+        patch("unified_respondd.backends.unifi.Nominatim"),
+        patch("unified_respondd.backends.unifi.Controller") as controller,
+    ):
+        controller = controller.return_value
+        controller.get_sites.return_value = [{"name": "a", "desc": "A"}]
+        controller.get_clients.return_value = []
+        yield controller
+
+
+def infos():
+    cfg = Mock(ssid_regex="freifunk", offloader_mac={}, fallback_domain="x")
+    return get_infos(cfg).accesspoints
+
+
+def test_only_connected_aps(controller):
+    controller.get_aps.return_value = [
+        ap(f"02:00:00:00:00:{state:02}", state=state) for state in range(12)
+    ]
+    assert [ap.name for ap in infos()] == ["01", "04", "05"]
+
+
+def test_odd_ap_costs_only_itself(controller):
+    controller.get_aps.return_value = [
+        ap("02:00:00:00:00:01", sys_stats={"loadavg_1": ""}),
+        ap("02:00:00:00:00:02", vap_table=[{"essid": None}]),
+        ap("02:00:00:00:00:03"),
+    ]
+    controller.get_clients.return_value = [{"essid": None}]
+    assert [ap.name for ap in infos()] == ["03"]
+
+
+def test_traffic_of_all_ssids_of_a_radio(controller):
+    vap = {"essid": "freifunk", "channel": 36, "radio": "na"}
+    controller.get_aps.return_value = [
+        ap(
+            "02:00:00:00:00:01",
+            vap_table=[
+                {**vap, "rx_bytes": 5, "tx_bytes": 6},
+                {**vap, "rx_bytes": 1000, "tx_bytes": 2000},
+                {**vap, "radio": "6e", "channel": 5, "rx_bytes": 1, "tx_bytes": 1},
+            ],
+        )
+    ]
+    controller.get_clients.return_value = [
+        {"essid": "freifunk", "ap_mac": "02:00:00:00:00:01", "channel": 5, "radio": r}
+        for r in ("6e", "ng")
+    ]
+    [result] = infos()
+    [radio] = result.radios
+    assert (radio.frequency, radio.rx_bytes, radio.tx_bytes) == (5180, 1005, 2006)
+    assert (result.client_count24, result.client_count5) == (1, 1)

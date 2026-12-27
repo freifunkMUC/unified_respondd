@@ -176,8 +176,29 @@ class TestHelpers:
     def test_memory_from_util(self):
         assert _extract_memory({}, {"memUtil": 40}) == (40960, 0, 102400)
 
-    def test_memory_without_values(self):
-        assert _extract_memory({}, {}) == (0, 0, 102400)
+    def test_values_are_not_invented(self):
+        assert _extract_memory({}, {}) == (None, None, None)
+        assert _extract_loadavg({}, {}) is None
+
+    @pytest.mark.parametrize(
+        "ap,connected",
+        [
+            ({"status": 14, "statusCategory": 1}, True),
+            ({"status": 40, "statusCategory": 4}, False),
+            ({"status": 15}, True),
+            ({"status": 0}, False),
+            ({"status": 20}, False),
+            ({"status": 30}, False),
+            ({}, False),
+        ],
+    )
+    def test_is_connected(self, ap, connected):
+        assert omada.is_connected(ap) is connected
+
+    @pytest.mark.parametrize("value", [None, "", 0])
+    def test_unclear_ssl_verify_is_refused(self, value):
+        with pytest.raises(ValueError, match="ssl_verify"):
+            ControllerConfig.from_dict({**OMADA_CONFIG, "ssl_verify": value})
 
     def test_memory_total_is_clamped(self):
         """Avoid a total of 0 kB, meshviewer would divide by zero."""

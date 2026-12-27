@@ -290,6 +290,7 @@ class TestParseRequest:
             (b"GET statistics\n", (["statistics"], True)),
             (b"nodeinfo", (["nodeinfo"], False)),
             (b"GET nodeinfo foo", (["nodeinfo"], True)),
+            (b"GET nodeinfo nodeinfo nodeinfo", (["nodeinfo"], True)),
         ],
     )
     def test_valid(self, msg, expected):
@@ -355,12 +356,71 @@ class TestMulticastLoop:
         multicast._backends[0][1].get_infos.assert_called_once()
 
     def test_cache_expires(self, multicast):
+        get_infos = multicast._backends[0][1].get_infos
         with patch("unified_respondd.respondd_client.time.monotonic") as monotonic:
-            monotonic.side_effect = [0, 10, 31]
-            self.run(multicast, b"nodeinfo", b"nodeinfo", b"nodeinfo")
-        assert multicast._backends[0][1].get_infos.call_count == 2
+            for now, fetches in ((0, 1), (10, 1), (31, 2)):
+                monotonic.return_value = now
+                multicast.fetch_cached()
+                assert get_infos.call_count == fetches
 
     def test_failed_fetch_is_cached_too(self, multicast):
         multicast._backends[0][1].get_infos.return_value = None
         assert self.run(multicast, b"nodeinfo", b"nodeinfo") == []
         multicast._backends[0][1].get_infos.assert_called_once()
+
+
+class TestErrors:
+    def test_raising_controller_is_skipped(self):
+        client = make_client("unifi", "omada")
+        first, second = (backend for _, backend in client._backends)
+        first.get_infos.side_effect = TypeError("... /clients?a=1&token=abc&b=2")
+        second.get_infos.return_value = Accesspoints(accesspoints=[make_ap()])
+        with patch("unified_respondd.respondd_client.logger.error") as error:
+            aps = client.fetch()
+        assert [ap.name for ap in aps.accesspoints] == ["TestAP"]
+        assert client.failed_controllers == ["unifi"]
+        logged = str(error.call_args_list)
+        assert "TypeError" in logged and "token=***&b=2" in logged
+        assert "abc" not in logged
+
+    @pytest.mark.parametrize("mac", [None, ""])
+    def test_ap_without_mac_is_skipped(self, mac):
+        client = make_client("uisp")
+        [(_, backend)] = client._backends
+        backend.get_infos.return_value = Accesspoints(
+            accesspoints=[make_ap(mac=mac), make_ap()]
+        )
+        assert list(client.collect()) == ["020000000010"]
+
+    def test_send_error_does_not_raise(self, client):
+        client._sock.sendto.side_effect = OSError(22, "Invalid argument")
+        client._aps = Accesspoints([make_ap(), make_ap(mac="02:00:00:00:00:11")])
+        client.sendStruct(("::1", 0), {"nodeinfo": client.getNodeInfos()}, True)
+        client._sock.sendto.assert_called_once()  # the others would fail as well
+
+    def test_unicast_waits_after_a_failed_fetch(self):
+        client = make_client("unifi")
+        [(_, backend)] = client._backends
+
+        def fail(_):
+            now[0] += 7
+
+        backend.get_infos.side_effect = fail
+        client._config.multicast_enabled = False
+        client._config.interface = "lo"
+        now, sleeps = [1000.0], []
+        client._timeStart = now[0]
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+            if len(sleeps) == 4:
+                raise KeyboardInterrupt
+
+        with patch("unified_respondd.respondd_client.time") as time:
+            time.monotonic.side_effect = lambda: now[0]
+            time.sleep.side_effect = sleep
+            with pytest.raises(KeyboardInterrupt):
+                client.start()
+        assert backend.get_infos.call_count == 3
+        assert sleeps == [60, 53, 53, 53]

@@ -163,6 +163,19 @@ class TestHelpers:
     def test_client_count(self, cfg):
         assert get_client_count_for_ap(CLIENTS["02-00-00-00-00-10"], cfg) == (2, 1, 1)
 
+    def test_client_without_values(self, cfg):
+        clients = [{"ssid": None}, {"ssid": "freifunk", "channel": None}]
+        assert get_client_count_for_ap(clients, cfg) == (1, 1, 0)
+
+    def test_token_of_a_login_error_is_not_logged(self, cfg, fake_omada):
+        error = Exception("500 for url: /users/current?token=secret&_=1")
+        with (
+            patch.object(FakeOmada, "login", side_effect=error),
+            patch.object(omada.logger, "error") as log,
+        ):
+            assert get_infos(cfg) is None
+        assert "token=***" in str(log.call_args) and "secret" not in str(log.call_args)
+
     def test_loadavg_from_sys_stats(self):
         assert _extract_loadavg({"sys_stats": {"loadavg_1": "0,5"}}, {}) == 0.5
 
@@ -176,8 +189,29 @@ class TestHelpers:
     def test_memory_from_util(self):
         assert _extract_memory({}, {"memUtil": 40}) == (40960, 0, 102400)
 
-    def test_memory_without_values(self):
-        assert _extract_memory({}, {}) == (0, 0, 102400)
+    def test_values_are_not_invented(self):
+        assert _extract_memory({}, {}) == (None, None, None)
+        assert _extract_loadavg({}, {}) is None
+
+    @pytest.mark.parametrize(
+        "ap,connected",
+        [
+            ({"status": 14, "statusCategory": 1}, True),
+            ({"status": 40, "statusCategory": 4}, False),
+            ({"status": 15}, True),
+            ({"status": 0}, False),
+            ({"status": 20}, False),
+            ({"status": 30}, False),
+            ({}, False),
+        ],
+    )
+    def test_is_connected(self, ap, connected):
+        assert omada.is_connected(ap) is connected
+
+    @pytest.mark.parametrize("value", [None, "", 0])
+    def test_unclear_ssl_verify_is_refused(self, value):
+        with pytest.raises(ValueError, match="ssl_verify"):
+            ControllerConfig.from_dict({**OMADA_CONFIG, "ssl_verify": value})
 
     def test_memory_total_is_clamped(self):
         """Avoid a total of 0 kB, meshviewer would divide by zero."""
@@ -309,6 +343,32 @@ class TestGetInfos:
         ):
             assert len(get_infos(cfg).accesspoints) == 1
         error.assert_called_once()
+
+
+class TestDetectedOffloader:
+    MAC = "02:00:00:00:00:77"
+    NODES = {"nodes": [{"hostname": "ff-parish-hall-1", "mac": MAC, "domain": "found"}]}
+
+    def domain(self, **settings):
+        cfg = ControllerConfig.from_dict(
+            {**OMADA_CONFIG, "offloader_mac": {}, **settings}
+        )
+        site = {"privilege": {"sites": [{"name": "Parish Hall 1"}]}}
+        with (
+            patch.object(FakeOmada, "getCurrentUser", return_value=site),
+            patch.object(
+                FakeOmada, "getSiteDevices", return_value=DEVICES["Site A"][:1]
+            ),
+            patch.object(omada, "scrape", return_value=self.NODES),
+        ):
+            [ap] = get_infos(cfg).accesspoints
+        return ap.domain_code
+
+    def test_by_the_name_of_the_site(self, fake_omada):
+        fallback = OMADA_CONFIG.get("fallback_domain", "omada_respondd_fallback")
+        assert self.domain() == "found"
+        assert self.domain(offloader_autodetect=False) == fallback
+        assert self.domain(offloader_exclude=[self.MAC]) == fallback
 
 
 class TestConfigIntegration:

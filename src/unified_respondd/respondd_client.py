@@ -5,6 +5,7 @@ import json
 import socket
 import struct
 import time
+import traceback
 import zlib
 from typing import Dict, List, Optional
 
@@ -258,8 +259,8 @@ def parse_request(msg):
         return None
     multi = bool(words) and words[0] == "GET"
     requested = words[1:] if multi else words[:1]
-    types = [request for request in requested if request in REQUEST_TYPES]
-    if len(types) < len(requested):
+    types = [request for request in REQUEST_TYPES if request in requested]
+    if not set(requested) <= set(REQUEST_TYPES):
         logger.debug("Ignoring unknown request types in %r", requested)
     if not types:
         return None
@@ -303,8 +304,7 @@ class ResponddClient:
         self._aps = None
         self._cached_aps = None
         self._fetched_at = None
-        self._timeStart = time.time()
-        self._timeStop = time.time()
+        self._timeStart = time.monotonic()
         self._sock = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
 
     @property
@@ -442,9 +442,10 @@ class ResponddClient:
     def sendUnicast(self):
         logger.info("Using unicast method")
 
-        timeSleep = int(60 - (self._timeStop - self._timeStart) % 60)
+        # Also after a failed fetch, a controller must not be asked again at once
+        timeSleep = 60 - (time.monotonic() - self._timeStart) % 60
         if self._config.verbose:
-            logger.debug("will now sleep " + str(timeSleep) + " seconds")
+            logger.debug("will now sleep %d seconds", timeSleep)
         time.sleep(timeSleep)
 
     def start(self):
@@ -473,14 +474,13 @@ class ResponddClient:
                 request, sourceAddress = self.listenMulticast()
             else:
                 self.sendUnicast()
-            self._timeStart = time.time()
+            self._timeStart = time.monotonic()
             self._aps = self.fetch_cached()
             if self._aps is None:
                 continue
             types, multi = request
             responseStruct = {type: self.buildStruct(type) for type in types}
             self.sendStruct(sourceAddress, responseStruct, multi)
-            self._timeStop = time.time()
 
     def fetch_cached(self):
         """This method returns the APs, in multicast mode fetched at most every
@@ -500,14 +500,25 @@ class ResponddClient:
         self.failed_controllers = []
         accesspoints = []
         for controller, backend in self._backends:
-            aps = backend.get_infos(controller.config)
+            try:
+                aps = backend.get_infos(controller.config)
+            except Exception:  # must not take the other controllers down
+                logger.error("%s", logger.redact(traceback.format_exc()))
+                aps = None
             if aps is None:
                 logger.error(
                     "Could not fetch the APs of controller %s", controller.name
                 )
                 self.failed_controllers.append(controller.name)
                 continue
-            accesspoints.extend(apply_unknown_location(controller, aps.accesspoints))
+            aps_with_mac = [ap for ap in aps.accesspoints if ap.mac]
+            if len(aps_with_mac) < len(aps.accesspoints):  # the MAC is the node id
+                logger.warning(
+                    "Skipping %d APs without a MAC of controller %s",
+                    len(aps.accesspoints) - len(aps_with_mac),
+                    controller.name,
+                )
+            accesspoints.extend(apply_unknown_location(controller, aps_with_mac))
         if len(self.failed_controllers) == len(self._backends):
             return None
         return Accesspoints(accesspoints=accesspoints)
@@ -578,4 +589,8 @@ class ResponddClient:
                 responseData = encoder.compress(responseData)
                 responseData += encoder.flush()
 
-            self._sock.sendto(responseData, destAddress)
+            try:
+                self._sock.sendto(responseData, destAddress)
+            except OSError as ex:  # e.g. no route, or a forged source port 0
+                logger.error("Could not send to %s: %s", destAddress, ex)
+                return

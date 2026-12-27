@@ -41,7 +41,7 @@ Running `./respondd.py` from a checkout (after `pip install -r requirements.txt`
 - `omada`: `geopy`, `requests` (the Omada API client is vendored)
 - `uisp`: `requests`
 - The controller API and, for `unifi` and `omada`, the meshviewer `nodelist` to look up the offloaders
-- For `unifi` and `omada`: SNMP locations that aren't coordinates are geocoded via Nominatim (OpenStreetMap)
+- For `unifi` and `omada`: SNMP locations that aren't coordinates are geocoded via Nominatim (OpenStreetMap), once a day per address
 
 ## Configuration
 
@@ -75,9 +75,10 @@ Keys of the backends:
 | `username`, `password` | ✓ | ✓ | – |
 | `token` | – | – | ✓ |
 | `version` | ✓ (e.g. `v5`, `UDMP-unifiOS`) | – | – |
-| `ssl_verify` | ✓ | ✓ | – |
+| `ssl_verify` (`true`, `false` or the path of a CA file, anything else is refused) | ✓ | ✓ | – |
 | `ssid_regex` | ✓ | ✓ | – |
 | `offloader_mac`, `nodelist` | ✓ | ✓ | – |
+| `offloader_autodetect`, `offloader_exclude` (optional, see [below](#linking-an-offloader-to-a-site-by-mac-address)) | ✓ | ✓ | – |
 
 With `skip`, links of other nodes to a skipped AP still show up in their neighbours.
 
@@ -104,7 +105,7 @@ multicast_enabled: false
 
 A controller that can't be queried is logged and skipped, the others are reported as usual. Keys shared by several controllers can be reused with a YAML anchor, see [`examples/multi.yaml`](examples/multi.yaml). A config without `controllers` is a single controller with its keys at the top level.
 
-`unifi` and `omada` only report APs broadcasting an SSID that matches `ssid_regex`. `uisp` reports all connected devices except those with `Router` in their name, the neighbours come from the UISP data links.
+`unifi` and `omada` only report connected APs broadcasting an SSID that matches `ssid_regex`. `uisp` reports all connected devices except those with `Router` in their name, the neighbours come from the UISP data links.
 
 ## Running
 
@@ -167,7 +168,7 @@ services:
 ## Operations
 
 - **Logging:** Everything is logged to stderr, with systemd to the journal: `journalctl -u unified-respondd@unifi`. Failed controller or nodelist requests are logged as `ERROR`, with several controllers as `Could not fetch the APs of controller <name>`. The query is retried in the next interval. The default level is `INFO`, the sent data (including the contact fields) is only logged at `DEBUG`. The format and level can be changed with `logging_config`.
-- **Monitoring:** systemd restarts the service if it exits (`Restart=always`). HTTP requests time out after 30 seconds, also those of pyunifi and the Omada client, so a hanging controller doesn't block the service. In multicast mode the controllers are queried at most every 30 seconds, requests in between are answered from that query, and malformed requests are ignored. `unified-respondd --dry-run` can be used as a check, it fails if a controller is unreachable. Whether the nodes are current can be seen on the map or in yanic.
+- **Monitoring:** systemd restarts the service if it exits (`Restart=always`). HTTP requests time out after 30 seconds, also those of pyunifi and the Omada client, so a hanging controller doesn't block the service. A controller, device or answer that fails is logged and skipped, the others are still reported. In multicast mode the controllers are queried at most every 30 seconds, requests in between are answered from that query, and malformed requests are ignored. `unified-respondd --dry-run` can be used as a check, it fails if a controller is unreachable. Whether the nodes are current can be seen on the map or in yanic.
 - **Rollback:** Install the previous version (`pip install 'unified_respondd[…]==<version>'`, see the [release history](https://pypi.org/project/unified-respondd/#history), or check out the previous tag) and restart the service. When migrating from `omada_respondd` or `uisp_respondd`, keep the old installation and leave `controller_port` in the config until the new service runs fine: the old versions require it and ignore the new `backend` key.
 
 ## Migrating
@@ -210,7 +211,15 @@ Behaviour changes compared to uisp_respondd:
 
 ### Linking an Offloader to a Site by MAC Address
 
-To link an offloader to your site (`unifi` and `omada`), specify the MAC address of the offloader in your YAML configuration file. This enables unified_respondd to identify the offloader device and mark it correctly on the map. The key is the name of the site in the controller.
+Offloaders in the `nodelist` are found by themselves: with `unifi` it is the default gateway of the AP. Omada doesn't tell the gateway, so with `omada` it is the only node with the name of the site in its hostname (at least 10 letters or digits). A configured offloader comes first. The detection can be switched off, for a controller or for single offloaders:
+
+```yaml
+offloader_autodetect: false   # default: true
+offloader_exclude:            # or only these are never detected
+  - "02:00:00:00:00:01"
+```
+
+To link an offloader to your site (`unifi` and `omada`) by hand, specify the MAC address of the offloader in your YAML configuration file. This enables unified_respondd to identify the offloader device and mark it correctly on the map. The key is the name of the site in the controller.
 
 1. Open your YAML configuration file (e.g., `unified_respondd.yaml`).
 2. Add or find the section for offloader settings. (Sectionname `offloader_mac`)
@@ -278,7 +287,7 @@ To set contact information for each Omada Access Point (AP):
 
 ### UISP
 
-The location of a device is taken from UISP. The neighbours are the links configured in UISP.
+The location of a device is taken from UISP. The neighbours are the active links in UISP, in both directions. What UISP doesn't know stays empty, e.g. everything but name, model and location of third party (`blackBox`) devices. Traffic isn't reported: UISP swaps the counters of the two ends of an airFiber link from one answer to the next.
 
 ## Development
 

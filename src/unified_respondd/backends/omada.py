@@ -2,13 +2,18 @@
 
 import dataclasses
 import re
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from geopy.geocoders import Nominatim
 
 from unified_respondd import logger
 from unified_respondd.backends._omada_api import Omada
 from unified_respondd.backends.common import (
+    allowed_offloader,
+    check_bool,
+    check_macs,
+    check_ssl_verify,
+    find_offloader_by_name,
     get_location_by_address,
     get_offloader,
     scrape,
@@ -28,6 +33,9 @@ class ControllerConfig:
         nodelist: The meshviewer.json URL to look up the offloaders.
         fallback_domain: The domain used if no offloader is found.
         ssl_verify: Whether to verify the TLS certificate of the controller.
+        offloader_autodetect: Whether a node with the name of the site is taken for its
+            offloader if none is configured.
+        offloader_exclude: The MACs of offloaders that are never detected.
     """
 
     controller_url: str
@@ -39,6 +47,8 @@ class ControllerConfig:
     nodelist: str
     fallback_domain: str
     ssl_verify: bool = True
+    offloader_autodetect: bool = True
+    offloader_exclude: Tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, cfg: Dict[str, str]) -> "ControllerConfig":
@@ -50,7 +60,9 @@ class ControllerConfig:
             offloader_mac=cfg["offloader_mac"],
             nodelist=cfg["nodelist"],
             fallback_domain=cfg.get("fallback_domain", "omada_respondd_fallback"),
-            ssl_verify=cfg["ssl_verify"],
+            ssl_verify=check_ssl_verify(cfg["ssl_verify"]),
+            offloader_autodetect=check_bool(cfg, "offloader_autodetect", True),
+            offloader_exclude=check_macs(cfg, "offloader_exclude"),
         )
 
 
@@ -59,12 +71,19 @@ def get_client_count_for_ap(clients, cfg):
     client5_count = 0
     client24_count = 0
     for client in clients:
-        if re.search(cfg.ssid_regex, client.get("ssid", ""), re.IGNORECASE):
-            if client.get("channel", 0) > 14:
+        if re.search(cfg.ssid_regex, client.get("ssid") or "", re.IGNORECASE):
+            if (client.get("channel") or 0) > 14:
                 client5_count += 1
             else:
                 client24_count += 1
     return client24_count + client5_count, client24_count, client5_count
+
+
+def is_connected(ap):
+    """Category 1 is connected, others are offline, pending, heartbeat missed, isolated."""
+    if ap.get("statusCategory") is not None:
+        return ap["statusCategory"] == 1
+    return 10 <= _to_int(ap.get("status")) < 20
 
 
 def _to_float(value, default=0.0):
@@ -110,7 +129,7 @@ def _extract_loadavg(ap, more_ap_infos):
     if 0.0 <= cpu_util <= 100.0:
         return cpu_util / 100.0
 
-    return 0.0
+    return None
 
 
 def _extract_memory(ap, more_ap_infos):
@@ -141,7 +160,7 @@ def _extract_memory(ap, more_ap_infos):
             mem_buffer = 0
 
     if mem_total <= 0:
-        mem_total = 100 * 1024
+        return None, None, None
     mem_total = max(mem_total, 1024)
 
     mem_used = min(max(mem_used, 0), mem_total)
@@ -171,7 +190,7 @@ def get_infos(cfg):
         cb = Omada(baseurl=cfg.controller_url, verify=cfg.ssl_verify, verbose=False)
         cb.login(username=cfg.username, password=cfg.password)
     except Exception as ex:
-        logger.error("Error: %s" % (ex))
+        logger.error("Error: %s", logger.redact(ex))
         return
     try:
         return get_aps(cb, cfg, ffnodes)
@@ -179,7 +198,7 @@ def get_infos(cfg):
         try:
             cb.logout()
         except Exception as ex:
-            logger.error("Error: %s" % (ex))
+            logger.error("Error: %s", logger.redact(ex))
 
 
 def get_aps(cb, cfg, ffnodes):
@@ -190,13 +209,13 @@ def get_aps(cb, cfg, ffnodes):
         try:
             aps_for_site = cb.getSiteDevices(site=site["name"])
         except Exception as ex:
-            logger.error("Error: %s" % (ex))
+            logger.error("Error: %s", logger.redact(ex))
             continue
 
         for ap in aps_for_site:
             if (
                 ap.get("name", None) is not None
-                and (ap.get("status", 0) != 0 and ap.get("status", 0) != 20)
+                and is_connected(ap)
                 and ap.get("type") == "ap"
             ):
                 try:
@@ -204,7 +223,7 @@ def get_aps(cb, cfg, ffnodes):
                         cb, site["name"], ap, cfg, ffnodes, geolookup
                     )
                 except Exception as ex:
-                    logger.error("Error: %s" % (ex))
+                    logger.error("Error: %s", logger.redact(ex))
                     continue
                 if accesspoint is not None:
                     aps.accesspoints.append(accesspoint)
@@ -262,7 +281,10 @@ def get_accesspoint(cb, site_name, ap, cfg, ffnodes, geolookup):
         frequency5 = get_ap_frequency(wp5g.get("actualChannel"))
 
     offloader_mac, offloader_id, offloader = get_offloader(
-        cfg.offloader_mac, ffnodes, site_name
+        cfg.offloader_mac,
+        ffnodes,
+        site_name,
+        allowed_offloader(find_offloader_by_name(ffnodes, site_name), cfg),
     )
     neighbour_macs = [offloader_mac]
 

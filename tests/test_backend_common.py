@@ -5,7 +5,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from unified_respondd.backends import common
 from unified_respondd.backends.common import (
+    find_offloader_by_name,
     get_location_by_address,
     get_offloader,
     scrape,
@@ -14,6 +16,11 @@ from unified_respondd.backends.common import (
 
 class TestGetLocationByAddress:
     """Test the get_location_by_address function."""
+
+    @pytest.fixture(autouse=True)
+    def no_known_locations(self):
+        with patch.dict(common._locations, clear=True):
+            yield
 
     def test_valid_point_string(self):
         """Test with a valid point string (lat, lon)."""
@@ -36,20 +43,47 @@ class TestGetLocationByAddress:
         assert lon == "11.5820"
         mock_sleep.assert_called_once_with(1)
 
+    @pytest.mark.parametrize("address", ["Weg 3 5", "Hauptstr. 5 12"])
     @patch("unified_respondd.backends.common.time.sleep")
-    @patch("unified_respondd.backends.common.get_location_by_address")
-    def test_geocoding_failure_recursion(self, mock_get_location, mock_sleep):
-        """Test recursion when geocoding fails."""
-        address = "Invalid Address"
+    def test_street_numbers_are_no_coordinates(self, mock_sleep, address):
         app = Mock()
-        app.geocode.side_effect = Exception("Geocoding failed")
+        app.geocode.return_value = Mock(raw={"lat": "48.1", "lon": "11.5"})
+        assert get_location_by_address(address, app) == ("48.1", "11.5")
 
-        # Mock the recursive call to avoid infinite recursion in test
-        mock_get_location.return_value = (0.0, 0.0)
+    @patch("unified_respondd.backends.common.time")
+    def test_answers_are_kept(self, time):
+        time.monotonic.return_value = 0
+        app = Mock()
+        app.geocode.return_value = None
+        for now, calls in ((0, 1), (86399, 1), (86400, 2)):
+            time.monotonic.return_value = now
+            with pytest.raises(ValueError):
+                get_location_by_address("Nowhere", app)
+            assert app.geocode.call_count == calls
 
-        # Call the mocked version
-        result = mock_get_location(address, app)
-        assert result == (0.0, 0.0)
+    @patch("unified_respondd.backends.common.time")
+    def test_errors_are_retried_later(self, time):
+        time.monotonic.return_value = 0
+        app = Mock()
+        app.geocode.side_effect = Exception("timeout")
+        for now, calls in ((0, 3), (3599, 3), (3600, 6)):
+            time.monotonic.return_value = now
+            with pytest.raises(ValueError):
+                get_location_by_address("Munich", app)
+            assert app.geocode.call_count == calls
+
+    @patch("unified_respondd.backends.common.time")
+    def test_known_location_survives_an_error(self, time):
+        time.monotonic.return_value = 0
+        app = Mock()
+        app.geocode.return_value = Mock(raw={"lat": "48.1", "lon": "11.5"})
+        get_location_by_address("Munich", app)
+        app.geocode.side_effect = Exception("down")
+        time.monotonic.return_value = 90000
+        assert get_location_by_address("Munich", app) == ("48.1", "11.5")
+
+    def test_geo_uri(self):
+        assert get_location_by_address("geo:48.137,11.575", None) == (48.137, 11.575)
 
 
 class TestScrape:
@@ -105,3 +139,82 @@ class TestGetOffloader:
     def test_no_nodelist(self):
         mac, node_id, node = get_offloader({"Site": "02:00:00:00:00:01"}, None, "Site")
         assert (mac, node_id, node) == ("02:00:00:00:00:01", None, {})
+
+    def test_case_of_the_mac_does_not_matter(self):
+        nodes = {"nodes": [{"mac": "02:00:00:00:00:AA", "domain": "x"}]}
+        mac, node_id, node = get_offloader({"s": "02:00:00:00:00:Aa"}, nodes, "s")
+        assert (mac, node_id) == ("02:00:00:00:00:aa", "0200000000aa")
+        assert node["domain"] == "x"
+
+    def test_node_without_mac(self):
+        nodes = {"nodes": [{"mac": None}, {}, {"mac": "02:00:00:00:00:aa", "x": 1}]}
+        assert get_offloader({"s": "02:00:00:00:00:aa"}, nodes, "s")[2]["x"] == 1
+        assert get_offloader({}, nodes, "s") == (None, None, {})
+
+    @pytest.mark.parametrize(
+        "configured,gateway_mac,expected",
+        [
+            (None, "02:00:00:00:00:0B", ("02:00:00:00:00:0b", "02000000000b", "b")),
+            (
+                "02:00:00:00:00:0a",
+                "02:00:00:00:00:0b",
+                ("02:00:00:00:00:0a", "02000000000a", "a"),
+            ),
+            (
+                "02:00:00:00:00:99",
+                "02:00:00:00:00:0b",
+                ("02:00:00:00:00:0b", "02000000000b", "b"),
+            ),
+            (
+                "02:00:00:00:00:99",
+                "02:00:00:00:00:98",
+                ("02:00:00:00:00:99", None, None),
+            ),
+            (None, "02:00:00:00:00:0c", (None, None, "c")),  # only the domain
+            ("02:00:00:00:00:0c", None, ("02:00:00:00:00:0c", "02000000000c", "c")),
+            (None, None, (None, None, None)),
+        ],
+    )
+    def test_default_gateway(self, configured, gateway_mac, expected):
+        nodes = {
+            "nodes": [
+                {"mac": None, "domain": "none"},
+                {"mac": "02:00:00:00:00:0a", "domain": "a"},
+                {"mac": "02:00:00:00:00:0b", "domain": "b", "is_gateway": False},
+                {"mac": "02:00:00:00:00:0c", "domain": "c", "is_gateway": True},
+            ]
+        }
+        mac, node_id, node = get_offloader({"s": configured}, nodes, "s", gateway_mac)
+        assert (mac, node_id, node.get("domain")) == expected
+
+
+class TestFindOffloaderByName:
+    @pytest.mark.parametrize(
+        "site_name,mac",
+        [
+            ("Town - Parish Hall", "a"),
+            ("town_parish-hall", "a"),
+            ("Town Library 2", None),  # none
+            ("Community", None),  # too short
+            ("Refugee Home", None),  # two
+            ("Gateway Domain 1", None),
+            ("Access Point Bar", None),  # an AP of this program
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_names(self, site_name, mac):
+        nodes = [
+            {"hostname": "ff-Town-ParishHall-Offloader", "mac": "a"},
+            {"hostname": "Community", "mac": "b"},
+            {"hostname": "Refugee-Home-1", "mac": "c"},
+            {"hostname": "Refugee-Home-2", "mac": "d"},
+            {"hostname": "Gateway Domain 1", "mac": "e", "is_gateway": True},
+            {"hostname": "Access Point Bar", "mac": "f", "firmware": {"base": "Omada"}},
+            {"hostname": None, "firmware": None},
+        ]
+        assert find_offloader_by_name({"nodes": nodes}, site_name) == mac
+
+    @pytest.mark.parametrize("nodelist", [None, "", {}, {"nodes": None}])
+    def test_no_nodelist(self, nodelist):
+        assert find_offloader_by_name(nodelist, "Town - Parish Hall") is None

@@ -1,4 +1,5 @@
 import os.path
+import re
 from logging import DEBUG, basicConfig, config
 from logging import critical as critical
 from logging import debug as debug
@@ -19,6 +20,7 @@ __all__ = [
     "error",
     "critical",
     "debug",
+    "redact",
 ]
 
 _LOGGING_DEFAULT_CONFIG = {
@@ -36,6 +38,11 @@ _LOGGING_DEFAULT_CONFIG = {
     },
     "root": {"level": "INFO", "handlers": ["console"]},
 }
+
+
+def redact(text):
+    """Removes the session token of the Omada API, a query parameter, from an error."""
+    return re.sub(r"\b(token=)[^&\s'\"]+", r"\1***", str(text))
 
 
 def fetch_logging_configuration():

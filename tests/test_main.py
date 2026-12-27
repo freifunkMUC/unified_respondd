@@ -68,3 +68,17 @@ def test_dry_run_partial_failure(backend, capsys):
     out = capsys.readouterr()
     assert list(json.loads(out.out)) == ["020000000010"]
     assert "controllers: omada" in out.err
+
+
+def test_sigterm_ends_the_service(backend):
+    with (
+        patch.object(cli.signal, "signal") as handler,
+        patch.object(cli.ResponddClient, "start") as start,
+    ):
+        cli.main([])
+    start.assert_called_once_with()
+    [signum, handle] = handler.call_args.args
+    assert signum == cli.signal.SIGTERM
+    with pytest.raises(SystemExit) as stopped:
+        handle(signum, None)
+    assert stopped.value.code == 0

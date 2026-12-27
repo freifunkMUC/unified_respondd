@@ -171,7 +171,7 @@ def get_infos(cfg):
         cb = Omada(baseurl=cfg.controller_url, verify=cfg.ssl_verify, verbose=False)
         cb.login(username=cfg.username, password=cfg.password)
     except Exception as ex:
-        logger.error("Error: %s" % (ex))
+        logger.error("Error: %s", logger.redact(ex))
         return
     try:
         return get_aps(cb, cfg, ffnodes)
@@ -179,7 +179,7 @@ def get_infos(cfg):
         try:
             cb.logout()
         except Exception as ex:
-            logger.error("Error: %s" % (ex))
+            logger.error("Error: %s", logger.redact(ex))
 
 
 def get_aps(cb, cfg, ffnodes):
@@ -190,7 +190,7 @@ def get_aps(cb, cfg, ffnodes):
         try:
             aps_for_site = cb.getSiteDevices(site=site["name"])
         except Exception as ex:
-            logger.error("Error: %s" % (ex))
+            logger.error("Error: %s", logger.redact(ex))
             continue
 
         for ap in aps_for_site:
@@ -204,7 +204,7 @@ def get_aps(cb, cfg, ffnodes):
                         cb, site["name"], ap, cfg, ffnodes, geolookup
                     )
                 except Exception as ex:
-                    logger.error("Error: %s" % (ex))
+                    logger.error("Error: %s", logger.redact(ex))
                     continue
                 if accesspoint is not None:
                     aps.accesspoints.append(accesspoint)

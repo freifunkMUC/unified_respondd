@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import signal
 import sys
 
 from unified_respondd import backends, config
@@ -40,6 +41,8 @@ def main(argv=None):
             )
             return 1
         return 0
+    # As PID 1 of a container Python ignores SIGTERM unless it is handled
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     extResponddClient.start()
 
 

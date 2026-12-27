@@ -369,6 +369,10 @@ class TestDetectedOffloader:
         assert self.domain() == "found"
         assert self.domain(offloader_autodetect=False) == fallback
         assert self.domain(offloader_exclude=[self.MAC]) == fallback
+        # the node is compared with the location of the AP
+        far = {**self.NODES["nodes"][0], "location": {"latitude": 49, "longitude": 11}}
+        with patch.dict(self.NODES, {"nodes": [far]}):
+            assert self.domain() == fallback
 
 
 class TestConfigIntegration:

@@ -211,7 +211,7 @@ Behaviour changes compared to uisp_respondd:
 
 ### Linking an Offloader to a Site by MAC Address
 
-Offloaders in the `nodelist` are found by themselves: with `unifi` it is the default gateway of the AP. Omada doesn't tell the gateway, so with `omada` it is the only node with the name of the site in its hostname (at least 10 letters or digits). A configured offloader comes first. If the `nodelist` cannot be fetched, the last one is used for up to 15 minutes. The detection can be switched off, for a controller or for single offloaders:
+Offloaders in the `nodelist` are found by themselves: with `unifi` it is the default gateway of the AP. Omada doesn't tell the gateway, so with `omada` it is the only node with the name of the site as whole words in its hostname (at least 10 letters or digits), preferring online nodes. Excluded MACs don't count, nor do nodes more than 1 km from the AP if both have a location. A configured offloader comes first. If the `nodelist` cannot be fetched, the last one is used for up to 15 minutes. The detection can be switched off, for a controller or for single offloaders:
 
 ```yaml
 offloader_autodetect: false   # default: true

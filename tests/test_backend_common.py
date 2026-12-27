@@ -89,6 +89,11 @@ class TestGetLocationByAddress:
 class TestScrape:
     """Test the scrape function."""
 
+    @pytest.fixture(autouse=True)
+    def no_known_nodelists(self):
+        with patch.dict(common._nodelists, clear=True):
+            yield
+
     @patch("unified_respondd.backends.common.rget")
     def test_scrape_success(self, mock_rget):
         """Test successful scraping of JSON data."""
@@ -101,7 +106,7 @@ class TestScrape:
         mock_rget.assert_called_once_with("http://example.com/api", timeout=30)
 
     @patch("unified_respondd.backends.common.rget")
-    @patch("unified_respondd.backends.common.logger.error")
+    @patch("unified_respondd.backends.common.logger.warning")
     def test_scrape_failure(self, mock_logger, mock_rget):
         """Test scraping failure handling."""
         mock_rget.side_effect = Exception("Network error")
@@ -109,6 +114,29 @@ class TestScrape:
         result = scrape("http://example.com/api")
         assert result is None
         mock_logger.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "broken", [{}, {"nodes": []}, {"nodes": None}, [], "status"]
+    )
+    @patch("unified_respondd.backends.common.logger.warning")
+    @patch("unified_respondd.backends.common.time")
+    @patch("unified_respondd.backends.common.rget")
+    def test_last_good_nodelist_is_kept(self, rget, time, warning, broken):
+        good = {"nodes": [{"mac": "a"}]}
+        time.monotonic.return_value = 0
+        rget.return_value = Mock(json=Mock(return_value=good))
+        assert scrape("url") == good
+
+        rget.return_value = Mock(json=Mock(return_value=broken))
+        if broken == "status":  # an error status with a valid nodelist as body
+            rget.return_value.json.return_value = {"nodes": [{"mac": "b"}]}
+            rget.return_value.raise_for_status.side_effect = Exception("502")
+        time.monotonic.return_value = 899
+        assert scrape("url") == good
+        assert scrape("other url") is None
+        time.monotonic.return_value = 900
+        assert scrape("url") is None
+        assert warning.call_count == 3
 
 
 class TestGetOffloader:
@@ -218,3 +246,91 @@ class TestFindOffloaderByName:
     @pytest.mark.parametrize("nodelist", [None, "", {}, {"nodes": None}])
     def test_no_nodelist(self, nodelist):
         assert find_offloader_by_name(nodelist, "Town - Parish Hall") is None
+
+    @pytest.mark.parametrize(
+        "hostname,found",
+        [
+            ("ff-Test-Hall-North-1", True),
+            ("testhallnorth1.offloader", True),
+            ("Test Hall North 12", False),
+            ("Test Hall North 1b", False),
+            ("oldtesthallnorth1", False),
+        ],
+    )
+    def test_whole_words(self, hostname, found):
+        nodes = {"nodes": [{"hostname": hostname, "mac": "a"}]}
+        assert find_offloader_by_name(nodes, "Test Hall North 1") == (
+            "a" if found else None
+        )
+
+    def test_unicode_normalization_and_case(self):
+        nodes = {"nodes": [{"hostname": "M\u00fchlen-Stra\u00dfe", "mac": "a"}]}
+        assert find_offloader_by_name(nodes, "Mu\u0308hlen STRASSE") == "a"
+        assert find_offloader_by_name(nodes, "Muhlen Strasse") is None
+
+    def test_excluded_nodes_do_not_count(self):
+        nodes = {
+            "nodes": [
+                {"hostname": "Town Parish Hall", "mac": "A"},
+                {"hostname": "Town Parish Hall cam", "mac": "B"},
+            ]
+        }
+        assert find_offloader_by_name(nodes, "Town Parish Hall") is None
+        assert find_offloader_by_name(nodes, "Town Parish Hall", ("b",)) == "A"
+
+    @pytest.mark.parametrize(
+        "online,mac",
+        [
+            ((True, False), "a"),
+            ((False, True), "b"),
+            ((True, True), None),
+            ((False, False), None),
+        ],
+    )
+    def test_online_nodes_first(self, online, mac):
+        nodes = {
+            "nodes": [
+                {"hostname": f"Town Parish Hall {m}", "mac": m, "is_online": on}
+                for m, on in zip("ab", online)
+            ]
+        }
+        assert find_offloader_by_name(nodes, "Town Parish Hall") == mac
+
+    def test_only_offline_node(self):
+        nodes = {"nodes": [{"hostname": "Town Parish Hall", "mac": "a"}]}
+        assert find_offloader_by_name(nodes, "Town Parish Hall") == "a"
+
+    @pytest.mark.parametrize(
+        "ap,node,found",
+        [
+            ((48.1, 11.5), {"latitude": 48.105, "longitude": 11.5}, True),  # 0.6 km
+            ((48.1, 11.5), {"latitude": 48.12, "longitude": 11.5}, False),  # 2 km
+            (("48.1", "11.5"), {"latitude": 49, "longitude": 11.5}, False),
+            ((0, 0), {"latitude": 49, "longitude": 11.5}, True),
+            ((48.1, 11.5), {"latitude": 0, "longitude": 0}, True),
+            ((48.1, 11.5), None, True),
+            ((48.1, 11.5), {"latitude": 999, "longitude": 11.5}, True),  # invalid
+        ],
+    )
+    def test_distance(self, ap, node, found):
+        nodes = {
+            "nodes": [{"hostname": "Town Parish Hall", "mac": "a", "location": node}]
+        }
+        mac = find_offloader_by_name(nodes, "Town Parish Hall", location=ap)
+        assert mac == ("a" if found else None)
+
+    def test_far_namesake_does_not_count(self):
+        nodes = {
+            "nodes": [
+                {
+                    "hostname": "Town Parish Hall",
+                    "mac": mac,
+                    "location": {"latitude": latitude, "longitude": 11.5},
+                }
+                for mac, latitude in (("a", 48.1), ("b", 49.0))
+            ]
+        }
+        location = (48.1, 11.5)
+        assert (
+            find_offloader_by_name(nodes, "Town Parish Hall", location=location) == "a"
+        )

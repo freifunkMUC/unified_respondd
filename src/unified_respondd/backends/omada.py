@@ -280,24 +280,6 @@ def get_accesspoint(cb, site_name, ap, cfg, ffnodes, geolookup):
     if wp5g is not None and wp5g.get("actualChannel", None) is not None:
         frequency5 = get_ap_frequency(wp5g.get("actualChannel"))
 
-    offloader_mac, offloader_id, offloader = get_offloader(
-        cfg.offloader_mac,
-        ffnodes,
-        site_name,
-        allowed_offloader(find_offloader_by_name(ffnodes, site_name), cfg),
-    )
-    neighbour_macs = [offloader_mac]
-
-    uplink = ap.get("uplink", None)
-    if uplink is not None:
-        neighbour_macs.append(uplink.replace("-", ":").lower())
-
-    # lldp_table = ap.get("lldp_table", None)
-    # if lldp_table is not None:
-    # for lldp_entry in lldp_table:
-    # if not lldp_entry.get("is_wired", True):
-    # neighbour_macs.append(lldp_entry.get("chassis_id"))
-
     # Location
     lat, lon = 0, 0
     location = moreAPInfos.get("location", None)
@@ -315,6 +297,29 @@ def get_accesspoint(cb, site_name, ap, cfg, ffnodes, geolookup):
             lat, lon = get_location_by_address(snmp["location"], geolookup)
         except Exception as ex:
             logger.debug("Could not geocode the location of %s: %s", ap.get("name"), ex)
+
+    offloader_mac, offloader_id, offloader = get_offloader(
+        cfg.offloader_mac,
+        ffnodes,
+        site_name,
+        allowed_offloader(
+            find_offloader_by_name(
+                ffnodes, site_name, cfg.offloader_exclude, (lat, lon)
+            ),
+            cfg,
+        ),
+    )
+    neighbour_macs = [offloader_mac]
+
+    uplink = ap.get("uplink", None)
+    if uplink is not None:
+        neighbour_macs.append(uplink.replace("-", ":").lower())
+
+    # lldp_table = ap.get("lldp_table", None)
+    # if lldp_table is not None:
+    # for lldp_entry in lldp_table:
+    # if not lldp_entry.get("is_wired", True):
+    # neighbour_macs.append(lldp_entry.get("chassis_id"))
 
     return Accesspoint(
         name=ap.get("name", None),

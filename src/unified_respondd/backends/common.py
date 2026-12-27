@@ -3,7 +3,9 @@
 
 import re
 import time
+import unicodedata
 
+from geopy.distance import distance
 from geopy.point import Point
 from requests import get as rget
 
@@ -77,12 +79,26 @@ def check_macs(cfg, key):
 CONTROLLER_BASES = ("UniFi", "Omada", "UISP")
 
 
+# The last good nodelist by URL, so one failed fetch doesn't unlink all offloaders
+_nodelists = {}
+NODELIST_SECONDS = 15 * 60
+
+
 def scrape(url):
-    """returns remote json"""
+    """This function returns the nodelist. If it cannot be fetched or has no nodes,
+    the last good one is returned for NODELIST_SECONDS, then None."""
     try:
-        return rget(url, timeout=REQUEST_TIMEOUT).json()
+        response = rget(url, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        nodelist = response.json()
+        if not isinstance(nodelist, dict) or not nodelist.get("nodes"):
+            raise ValueError("no nodes in the nodelist")
     except Exception as ex:
-        logger.error("Error: %s" % (ex))
+        logger.warning("Could not fetch the nodelist: %s" % (ex))
+        expires, nodelist = _nodelists.get(url, (0, None))
+        return nodelist if time.monotonic() < expires else None
+    _nodelists[url] = time.monotonic() + NODELIST_SECONDS, nodelist
+    return nodelist
 
 
 def get_offloader(offloader_macs, ffnodes, site_name, detected_mac=None):
@@ -121,26 +137,52 @@ def allowed_offloader(mac, cfg):
 
 # Shorter site names ("Schule") would match nodes of others
 MIN_NAME_LENGTH = 10
+# A node with the name of the site but farther from the AP belongs to someone else
+MAX_NAME_DISTANCE_KM = 1
 
 
-def find_offloader_by_name(ffnodes, site_name):
+def find_offloader_by_name(ffnodes, site_name, exclude=(), location=(0, 0)):
     """This function returns the MAC of the only node whose hostname contains the name of
-    the site, None if there is none or more than one. Only letters and digits count."""
+    the site as whole words, None if there is none or more than one. Only letters and
+    digits count. An only online node wins over offline ones. Excluded MACs and nodes
+    far from the location (latitude, longitude) of the AP don't count."""
 
-    def plain(name):
-        return re.sub(r"[\W_]", "", str(name or "").lower())
+    def normalize(name):
+        return unicodedata.normalize("NFC", str(name or "")).casefold()
 
-    site_name = plain(site_name)
-    if len(site_name) < MIN_NAME_LENGTH or not isinstance(ffnodes, dict):
+    letters = re.sub(r"[\W_]", "", normalize(site_name))
+    if len(letters) < MIN_NAME_LENGTH or not isinstance(ffnodes, dict):
         return None
-    macs = {
-        node.get("mac")
+    # separators may differ, but no letter or digit may touch the name
+    name = r"[\W_]*".join(map(re.escape, letters))
+    pattern = re.compile(rf"(?<![^\W_]){name}(?![^\W_])")
+    nodes = [
+        node
         for node in ffnodes.get("nodes") or []
-        if site_name in plain(node.get("hostname"))
+        if pattern.search(normalize(node.get("hostname")))
         and not node.get("is_gateway")
         and (node.get("firmware") or {}).get("base") not in CONTROLLER_BASES
-    }
-    return macs.pop() if len(macs) == 1 else None
+        and (node.get("mac") or "").lower() not in exclude
+        and not _is_far(node, location)
+    ]
+    for candidates in ([node for node in nodes if node.get("is_online")], nodes):
+        macs = {node.get("mac") for node in candidates}
+        if len(macs) == 1:
+            return macs.pop()
+    return None
+
+
+def _is_far(node, location):
+    """This function returns whether the node is known to be far from the location."""
+    try:
+        here = float(location[0]), float(location[1])
+        there = node["location"]
+        there = float(there["latitude"]), float(there["longitude"])
+        if (0, 0) in (here, there):  # unknown
+            return False
+        return distance(here, there).km > MAX_NAME_DISTANCE_KM
+    except (KeyError, TypeError, ValueError):  # no or no valid location
+        return False
 
 
 def _find_node(ffnodes, mac):

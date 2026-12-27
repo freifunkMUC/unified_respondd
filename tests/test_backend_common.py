@@ -89,6 +89,11 @@ class TestGetLocationByAddress:
 class TestScrape:
     """Test the scrape function."""
 
+    @pytest.fixture(autouse=True)
+    def no_known_nodelists(self):
+        with patch.dict(common._nodelists, clear=True):
+            yield
+
     @patch("unified_respondd.backends.common.rget")
     def test_scrape_success(self, mock_rget):
         """Test successful scraping of JSON data."""
@@ -101,7 +106,7 @@ class TestScrape:
         mock_rget.assert_called_once_with("http://example.com/api", timeout=30)
 
     @patch("unified_respondd.backends.common.rget")
-    @patch("unified_respondd.backends.common.logger.error")
+    @patch("unified_respondd.backends.common.logger.warning")
     def test_scrape_failure(self, mock_logger, mock_rget):
         """Test scraping failure handling."""
         mock_rget.side_effect = Exception("Network error")
@@ -109,6 +114,29 @@ class TestScrape:
         result = scrape("http://example.com/api")
         assert result is None
         mock_logger.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "broken", [{}, {"nodes": []}, {"nodes": None}, [], "status"]
+    )
+    @patch("unified_respondd.backends.common.logger.warning")
+    @patch("unified_respondd.backends.common.time")
+    @patch("unified_respondd.backends.common.rget")
+    def test_last_good_nodelist_is_kept(self, rget, time, warning, broken):
+        good = {"nodes": [{"mac": "a"}]}
+        time.monotonic.return_value = 0
+        rget.return_value = Mock(json=Mock(return_value=good))
+        assert scrape("url") == good
+
+        rget.return_value = Mock(json=Mock(return_value=broken))
+        if broken == "status":  # an error status with a valid nodelist as body
+            rget.return_value.json.return_value = {"nodes": [{"mac": "b"}]}
+            rget.return_value.raise_for_status.side_effect = Exception("502")
+        time.monotonic.return_value = 899
+        assert scrape("url") == good
+        assert scrape("other url") is None
+        time.monotonic.return_value = 900
+        assert scrape("url") is None
+        assert warning.call_count == 3
 
 
 class TestGetOffloader:

@@ -77,12 +77,26 @@ def check_macs(cfg, key):
 CONTROLLER_BASES = ("UniFi", "Omada", "UISP")
 
 
+# The last good nodelist by URL, so one failed fetch doesn't unlink all offloaders
+_nodelists = {}
+NODELIST_SECONDS = 15 * 60
+
+
 def scrape(url):
-    """returns remote json"""
+    """This function returns the nodelist. If it cannot be fetched or has no nodes,
+    the last good one is returned for NODELIST_SECONDS, then None."""
     try:
-        return rget(url, timeout=REQUEST_TIMEOUT).json()
+        response = rget(url, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        nodelist = response.json()
+        if not isinstance(nodelist, dict) or not nodelist.get("nodes"):
+            raise ValueError("no nodes in the nodelist")
     except Exception as ex:
-        logger.error("Error: %s" % (ex))
+        logger.warning("Could not fetch the nodelist: %s" % (ex))
+        expires, nodelist = _nodelists.get(url, (0, None))
+        return nodelist if time.monotonic() < expires else None
+    _nodelists[url] = time.monotonic() + NODELIST_SECONDS, nodelist
+    return nodelist
 
 
 def get_offloader(offloader_macs, ffnodes, site_name, detected_mac=None):

@@ -20,6 +20,7 @@ LOCATION_ERROR_SECONDS = 60 * 60
 def get_location_by_address(address, app, attempts=3):
     """This function returns latitude and longitude of a given address.
     Raises ValueError if the address is not found."""
+    address = address.strip().removeprefix("geo:")
     # Point would take the numbers of a street address ("Weg 3 5") for coordinates
     if not re.search(r"[^\W\d_]{3,}", address):
         try:
@@ -29,7 +30,7 @@ def get_location_by_address(address, app, attempts=3):
             pass
     expires, location = _locations.get(address, (0, None))
     if time.monotonic() >= expires:
-        location, seconds = None, LOCATION_ERROR_SECONDS
+        seconds = LOCATION_ERROR_SECONDS  # keeps what was known
         for _ in range(attempts):
             time.sleep(1)
             try:
@@ -37,8 +38,7 @@ def get_location_by_address(address, app, attempts=3):
             except Exception as ex:
                 logger.debug("Could not ask for the location: %r", ex)
                 continue
-            if geocode is not None:
-                location = geocode.raw["lat"], geocode.raw["lon"]
+            location = geocode and (geocode.raw["lat"], geocode.raw["lon"])
             seconds = LOCATION_SECONDS
             break
         _locations[address] = time.monotonic() + seconds, location
@@ -75,7 +75,9 @@ def get_offloader(offloader_macs, ffnodes, site_name):
     mac = ((offloader_macs or {}).get(site_name) or "").lower() or None
     try:
         node = next(
-            node for node in ffnodes["nodes"] if node["mac"].lower() == (mac or "")
+            node
+            for node in ffnodes["nodes"]
+            if mac and (node.get("mac") or "").lower() == mac
         )
     except Exception:  # no nodelist or offloader not in it
         return mac, None, {}

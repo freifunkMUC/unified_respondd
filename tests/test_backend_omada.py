@@ -163,6 +163,19 @@ class TestHelpers:
     def test_client_count(self, cfg):
         assert get_client_count_for_ap(CLIENTS["02-00-00-00-00-10"], cfg) == (2, 1, 1)
 
+    def test_client_without_values(self, cfg):
+        clients = [{"ssid": None}, {"ssid": "freifunk", "channel": None}]
+        assert get_client_count_for_ap(clients, cfg) == (1, 1, 0)
+
+    def test_token_of_a_login_error_is_not_logged(self, cfg, fake_omada):
+        error = Exception("500 for url: /users/current?token=secret&_=1")
+        with (
+            patch.object(FakeOmada, "login", side_effect=error),
+            patch.object(omada.logger, "error") as log,
+        ):
+            assert get_infos(cfg) is None
+        assert "token=***" in str(log.call_args) and "secret" not in str(log.call_args)
+
     def test_loadavg_from_sys_stats(self):
         assert _extract_loadavg({"sys_stats": {"loadavg_1": "0,5"}}, {}) == 0.5
 

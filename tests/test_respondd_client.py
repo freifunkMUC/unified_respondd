@@ -290,6 +290,7 @@ class TestParseRequest:
             (b"GET statistics\n", (["statistics"], True)),
             (b"nodeinfo", (["nodeinfo"], False)),
             (b"GET nodeinfo foo", (["nodeinfo"], True)),
+            (b"GET nodeinfo nodeinfo nodeinfo", (["nodeinfo"], True)),
         ],
     )
     def test_valid(self, msg, expected):
@@ -393,13 +394,18 @@ class TestErrors:
 
     def test_send_error_does_not_raise(self, client):
         client._sock.sendto.side_effect = OSError(22, "Invalid argument")
+        client._aps = Accesspoints([make_ap(), make_ap(mac="02:00:00:00:00:11")])
         client.sendStruct(("::1", 0), {"nodeinfo": client.getNodeInfos()}, True)
-        client._sock.sendto.assert_called_once()
+        client._sock.sendto.assert_called_once()  # the others would fail as well
 
     def test_unicast_waits_after_a_failed_fetch(self):
         client = make_client("unifi")
         [(_, backend)] = client._backends
-        backend.get_infos.return_value = None
+
+        def fail(_):
+            now[0] += 7
+
+        backend.get_infos.side_effect = fail
         client._config.multicast_enabled = False
         client._config.interface = "lo"
         now, sleeps = [1000.0], []
@@ -407,7 +413,7 @@ class TestErrors:
 
         def sleep(seconds):
             sleeps.append(seconds)
-            now[0] += seconds + 0.5  # the failing fetch takes a moment
+            now[0] += seconds
             if len(sleeps) == 4:
                 raise KeyboardInterrupt
 
@@ -417,4 +423,4 @@ class TestErrors:
             with pytest.raises(KeyboardInterrupt):
                 client.start()
         assert backend.get_infos.call_count == 3
-        assert min(sleeps) > 55
+        assert sleeps == [60, 53, 53, 53]

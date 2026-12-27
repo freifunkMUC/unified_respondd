@@ -71,6 +71,19 @@ class TestGetLocationByAddress:
                 get_location_by_address("Munich", app)
             assert app.geocode.call_count == calls
 
+    @patch("unified_respondd.backends.common.time")
+    def test_known_location_survives_an_error(self, time):
+        time.monotonic.return_value = 0
+        app = Mock()
+        app.geocode.return_value = Mock(raw={"lat": "48.1", "lon": "11.5"})
+        get_location_by_address("Munich", app)
+        app.geocode.side_effect = Exception("down")
+        time.monotonic.return_value = 90000
+        assert get_location_by_address("Munich", app) == ("48.1", "11.5")
+
+    def test_geo_uri(self):
+        assert get_location_by_address("geo:48.137,11.575", None) == (48.137, 11.575)
+
 
 class TestScrape:
     """Test the scrape function."""
@@ -131,3 +144,8 @@ class TestGetOffloader:
         mac, node_id, node = get_offloader({"s": "02:00:00:00:00:Aa"}, nodes, "s")
         assert (mac, node_id) == ("02:00:00:00:00:aa", "0200000000aa")
         assert node["domain"] == "x"
+
+    def test_node_without_mac(self):
+        nodes = {"nodes": [{"mac": None}, {}, {"mac": "02:00:00:00:00:aa", "x": 1}]}
+        assert get_offloader({"s": "02:00:00:00:00:aa"}, nodes, "s")[2]["x"] == 1
+        assert get_offloader({}, nodes, "s") == (None, None, {})

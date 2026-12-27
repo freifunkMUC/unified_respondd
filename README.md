@@ -75,7 +75,7 @@ Keys of the backends:
 | `username`, `password` | ✓ | ✓ | – |
 | `token` | – | – | ✓ |
 | `version` | ✓ (e.g. `v5`, `UDMP-unifiOS`) | – | – |
-| `ssl_verify` | ✓ | ✓ | – |
+| `ssl_verify` (`true`, `false` or the path of a CA file, anything else is refused) | ✓ | ✓ | – |
 | `ssid_regex` | ✓ | ✓ | – |
 | `offloader_mac`, `nodelist` | ✓ | ✓ | – |
 

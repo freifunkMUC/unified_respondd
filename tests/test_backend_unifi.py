@@ -625,3 +625,18 @@ def test_traffic_of_all_ssids_of_a_radio(controller):
     [radio] = result.radios
     assert (radio.frequency, radio.rx_bytes, radio.tx_bytes) == (5180, 1005, 2006)
     assert (result.client_count24, result.client_count5) == (1, 1)
+
+
+def test_traffic_of_all_ssids_on_24ghz(controller):
+    vap = {"essid": "freifunk", "channel": 6, "radio": "ng"}
+    controller.get_aps.return_value = [
+        ap(
+            "02:00:00:00:00:01",
+            vap_table=[
+                {**vap, "rx_bytes": 5, "tx_bytes": 6},
+                {**vap, "rx_bytes": 1000, "tx_bytes": 2000},
+            ],
+        )
+    ]
+    [radio] = infos()[0].radios
+    assert (radio.rx_bytes, radio.tx_bytes) == (1005, 2006)

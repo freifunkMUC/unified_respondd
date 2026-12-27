@@ -62,23 +62,36 @@ def scrape(url):
         logger.error("Error: %s" % (ex))
 
 
-def get_offloader(offloader_macs, ffnodes, site_name):
+def get_offloader(offloader_macs, ffnodes, site_name, gateway_mac=None):
     """This function returns the offloader of a site.
     Arguments:
         offloader_macs: The offloader MAC per site name from the configuration.
         ffnodes: The meshviewer.json nodelist.
         site_name: The name of the site in the controller.
+        gateway_mac: The MAC of the default gateway of the AP, if the controller knows it.
+            It is used if the configured offloader is missing or not in the nodelist.
     Returns:
-        The configured MAC, the node id and the node of the offloader in the nodelist.
+        The MAC, the node id and the node of the offloader in the nodelist.
         The node id is None and the node empty if the offloader is not in the nodelist.
+        If the AP reaches a Freifunk gateway directly, only the domain is known.
     """
-    mac = ((offloader_macs or {}).get(site_name) or "").lower() or None
-    try:
-        node = next(
-            node
-            for node in ffnodes["nodes"]
-            if mac and (node.get("mac") or "").lower() == mac
-        )
-    except Exception:  # no nodelist or offloader not in it
-        return mac, None, {}
-    return mac, mac.replace(":", ""), node
+    configured = ((offloader_macs or {}).get(site_name) or "").lower() or None
+    for mac in (configured, (gateway_mac or "").lower()):
+        node = _find_node(ffnodes, mac)
+        if node is None:
+            continue
+        if node.get("is_gateway") and mac != configured:
+            domain = node.get("domain")
+            return configured, None, {"domain": domain} if domain else {}
+        return mac, mac.replace(":", ""), node
+    return configured, None, {}
+
+
+def _find_node(ffnodes, mac):
+    """This function returns the node with the MAC, None without a nodelist or node."""
+    if not mac or not isinstance(ffnodes, dict):
+        return None
+    for node in ffnodes.get("nodes") or []:
+        if (node.get("mac") or "").lower() == mac:
+            return node
+    return None

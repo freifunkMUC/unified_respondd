@@ -210,7 +210,9 @@ Behaviour changes compared to uisp_respondd:
 
 ### Linking an Offloader to a Site by MAC Address
 
-To link an offloader to your site (`unifi` and `omada`), specify the MAC address of the offloader in your YAML configuration file. This enables unified_respondd to identify the offloader device and mark it correctly on the map. The key is the name of the site in the controller.
+With `unifi` the offloader is found by itself if it is the default gateway of the APs and in the `nodelist`. A configured one comes first.
+
+To link an offloader to your site (`unifi` and `omada`) by hand, specify the MAC address of the offloader in your YAML configuration file. This enables unified_respondd to identify the offloader device and mark it correctly on the map. The key is the name of the site in the controller.
 
 1. Open your YAML configuration file (e.g., `unified_respondd.yaml`).
 2. Add or find the section for offloader settings. (Sectionname `offloader_mac`)

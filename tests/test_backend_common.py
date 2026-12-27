@@ -149,3 +149,39 @@ class TestGetOffloader:
         nodes = {"nodes": [{"mac": None}, {}, {"mac": "02:00:00:00:00:aa", "x": 1}]}
         assert get_offloader({"s": "02:00:00:00:00:aa"}, nodes, "s")[2]["x"] == 1
         assert get_offloader({}, nodes, "s") == (None, None, {})
+
+    @pytest.mark.parametrize(
+        "configured,gateway_mac,expected",
+        [
+            (None, "02:00:00:00:00:0B", ("02:00:00:00:00:0b", "02000000000b", "b")),
+            (
+                "02:00:00:00:00:0a",
+                "02:00:00:00:00:0b",
+                ("02:00:00:00:00:0a", "02000000000a", "a"),
+            ),
+            (
+                "02:00:00:00:00:99",
+                "02:00:00:00:00:0b",
+                ("02:00:00:00:00:0b", "02000000000b", "b"),
+            ),
+            (
+                "02:00:00:00:00:99",
+                "02:00:00:00:00:98",
+                ("02:00:00:00:00:99", None, None),
+            ),
+            (None, "02:00:00:00:00:0c", (None, None, "c")),  # only the domain
+            ("02:00:00:00:00:0c", None, ("02:00:00:00:00:0c", "02000000000c", "c")),
+            (None, None, (None, None, None)),
+        ],
+    )
+    def test_default_gateway(self, configured, gateway_mac, expected):
+        nodes = {
+            "nodes": [
+                {"mac": None, "domain": "none"},
+                {"mac": "02:00:00:00:00:0a", "domain": "a"},
+                {"mac": "02:00:00:00:00:0b", "domain": "b", "is_gateway": False},
+                {"mac": "02:00:00:00:00:0c", "domain": "c", "is_gateway": True},
+            ]
+        }
+        mac, node_id, node = get_offloader({"s": configured}, nodes, "s", gateway_mac)
+        assert (mac, node_id, node.get("domain")) == expected

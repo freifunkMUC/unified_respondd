@@ -640,3 +640,18 @@ def test_traffic_of_all_ssids_on_24ghz(controller):
     ]
     [radio] = infos()[0].radios
     assert (radio.rx_bytes, radio.tx_bytes) == (1005, 2006)
+
+
+def test_offloader_of_each_ap(controller):
+    """A site can have several offloaders, the default gateway tells which."""
+    nodes = [{"mac": f"02:00:00:00:00:a{i}", "domain": f"d{i}"} for i in (1, 2)]
+    controller.get_aps.return_value = [
+        ap("02:00:00:00:00:01", gateway_mac="02:00:00:00:00:a1"),
+        ap("02:00:00:00:00:02", gateway_mac="02:00:00:00:00:a2"),
+        ap("02:00:00:00:00:03"),
+    ]
+    with patch("unified_respondd.backends.unifi.scrape", return_value={"nodes": nodes}):
+        aps = infos()
+    assert [ap.domain_code for ap in aps] == ["d1", "d2", "x"]
+    assert [ap.gateway_nexthop for ap in aps] == ["0200000000a1", "0200000000a2", None]
+    assert aps[0].neighbour_macs == ["02:00:00:00:00:a1"]

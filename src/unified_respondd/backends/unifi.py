@@ -161,7 +161,7 @@ def get_accesspoint(ap, clients, site_name, cfg, ffnodes, geolookup):
                 ex,
             )
     offloader_mac, offloader_id, offloader = get_offloader(
-        cfg.offloader_mac, ffnodes, site_name
+        cfg.offloader_mac, ffnodes, site_name, ap.get("gateway_mac")
     )
     neighbour_macs.append(offloader_mac)
     radios = []

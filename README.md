@@ -78,6 +78,7 @@ Keys of the backends:
 | `ssl_verify` (`true`, `false` or the path of a CA file, anything else is refused) | ✓ | ✓ | – |
 | `ssid_regex` | ✓ | ✓ | – |
 | `offloader_mac`, `nodelist` | ✓ | ✓ | – |
+| `offloader_autodetect`, `offloader_exclude` (optional, see [below](#linking-an-offloader-to-a-site-by-mac-address)) | ✓ | ✓ | – |
 
 With `skip`, links of other nodes to a skipped AP still show up in their neighbours.
 
@@ -210,7 +211,13 @@ Behaviour changes compared to uisp_respondd:
 
 ### Linking an Offloader to a Site by MAC Address
 
-With `unifi` the offloader is found by itself if it is the default gateway of the APs and in the `nodelist`. A configured one comes first.
+Offloaders in the `nodelist` are found by themselves: with `unifi` it is the default gateway of the AP. Omada doesn't tell the gateway, so with `omada` it is the only node with the name of the site in its hostname (at least 10 letters or digits). A configured offloader comes first. The detection can be switched off, for a controller or for single offloaders:
+
+```yaml
+offloader_autodetect: false   # default: true
+offloader_exclude:            # or only these are never detected
+  - "02:00:00:00:00:01"
+```
 
 To link an offloader to your site (`unifi` and `omada`) by hand, specify the MAC address of the offloader in your YAML configuration file. This enables unified_respondd to identify the offloader device and mark it correctly on the map. The key is the name of the site in the controller.
 

@@ -7,6 +7,7 @@ import pytest
 
 from unified_respondd.backends import common
 from unified_respondd.backends.common import (
+    find_offloader_by_name,
     get_location_by_address,
     get_offloader,
     scrape,
@@ -185,3 +186,35 @@ class TestGetOffloader:
         }
         mac, node_id, node = get_offloader({"s": configured}, nodes, "s", gateway_mac)
         assert (mac, node_id, node.get("domain")) == expected
+
+
+class TestFindOffloaderByName:
+    @pytest.mark.parametrize(
+        "site_name,mac",
+        [
+            ("Town - Parish Hall", "a"),
+            ("town_parish-hall", "a"),
+            ("Town Library 2", None),  # none
+            ("Community", None),  # too short
+            ("Refugee Home", None),  # two
+            ("Gateway Domain 1", None),
+            ("Access Point Bar", None),  # an AP of this program
+            ("", None),
+            (None, None),
+        ],
+    )
+    def test_names(self, site_name, mac):
+        nodes = [
+            {"hostname": "ff-Town-ParishHall-Offloader", "mac": "a"},
+            {"hostname": "Community", "mac": "b"},
+            {"hostname": "Refugee-Home-1", "mac": "c"},
+            {"hostname": "Refugee-Home-2", "mac": "d"},
+            {"hostname": "Gateway Domain 1", "mac": "e", "is_gateway": True},
+            {"hostname": "Access Point Bar", "mac": "f", "firmware": {"base": "Omada"}},
+            {"hostname": None, "firmware": None},
+        ]
+        assert find_offloader_by_name({"nodes": nodes}, site_name) == mac
+
+    @pytest.mark.parametrize("nodelist", [None, "", {}, {"nodes": None}])
+    def test_no_nodelist(self, nodelist):
+        assert find_offloader_by_name(nodelist, "Town - Parish Hall") is None

@@ -2,13 +2,16 @@
 
 import dataclasses
 import re
-from typing import Dict
+from typing import Dict, Tuple
 
 from geopy.geocoders import Nominatim
 from pyunifi.controller import Controller
 
 from unified_respondd import logger
 from unified_respondd.backends.common import (
+    allowed_offloader,
+    check_bool,
+    check_macs,
     check_ssl_verify,
     get_location_by_address,
     get_offloader,
@@ -34,6 +37,9 @@ class ControllerConfig:
         fallback_domain: The domain used if no offloader is found.
         version: The controller version passed to pyunifi.
         ssl_verify: Whether to verify the TLS certificate of the controller.
+        offloader_autodetect: Whether the default gateway of an AP is taken for its
+            offloader if none is configured.
+        offloader_exclude: The MACs of offloaders that are never detected.
     """
 
     controller_url: str
@@ -47,6 +53,8 @@ class ControllerConfig:
     fallback_domain: str
     version: str = "v5"
     ssl_verify: bool = True
+    offloader_autodetect: bool = True
+    offloader_exclude: Tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, cfg: Dict[str, str]) -> "ControllerConfig":
@@ -61,6 +69,8 @@ class ControllerConfig:
             fallback_domain=cfg.get("fallback_domain", "unifi_respondd_fallback"),
             version=cfg["version"],
             ssl_verify=check_ssl_verify(cfg["ssl_verify"]),
+            offloader_autodetect=check_bool(cfg, "offloader_autodetect", True),
+            offloader_exclude=check_macs(cfg, "offloader_exclude"),
         )
 
 
@@ -161,7 +171,10 @@ def get_accesspoint(ap, clients, site_name, cfg, ffnodes, geolookup):
                 ex,
             )
     offloader_mac, offloader_id, offloader = get_offloader(
-        cfg.offloader_mac, ffnodes, site_name, ap.get("gateway_mac")
+        cfg.offloader_mac,
+        ffnodes,
+        site_name,
+        allowed_offloader(ap.get("gateway_mac"), cfg),
     )
     neighbour_macs.append(offloader_mac)
     radios = []

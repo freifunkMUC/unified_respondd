@@ -2,14 +2,18 @@
 
 import dataclasses
 import re
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from geopy.geocoders import Nominatim
 
 from unified_respondd import logger
 from unified_respondd.backends._omada_api import Omada
 from unified_respondd.backends.common import (
+    allowed_offloader,
+    check_bool,
+    check_macs,
     check_ssl_verify,
+    find_offloader_by_name,
     get_location_by_address,
     get_offloader,
     scrape,
@@ -29,6 +33,9 @@ class ControllerConfig:
         nodelist: The meshviewer.json URL to look up the offloaders.
         fallback_domain: The domain used if no offloader is found.
         ssl_verify: Whether to verify the TLS certificate of the controller.
+        offloader_autodetect: Whether a node with the name of the site is taken for its
+            offloader if none is configured.
+        offloader_exclude: The MACs of offloaders that are never detected.
     """
 
     controller_url: str
@@ -40,6 +47,8 @@ class ControllerConfig:
     nodelist: str
     fallback_domain: str
     ssl_verify: bool = True
+    offloader_autodetect: bool = True
+    offloader_exclude: Tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, cfg: Dict[str, str]) -> "ControllerConfig":
@@ -52,6 +61,8 @@ class ControllerConfig:
             nodelist=cfg["nodelist"],
             fallback_domain=cfg.get("fallback_domain", "omada_respondd_fallback"),
             ssl_verify=check_ssl_verify(cfg["ssl_verify"]),
+            offloader_autodetect=check_bool(cfg, "offloader_autodetect", True),
+            offloader_exclude=check_macs(cfg, "offloader_exclude"),
         )
 
 
@@ -270,7 +281,10 @@ def get_accesspoint(cb, site_name, ap, cfg, ffnodes, geolookup):
         frequency5 = get_ap_frequency(wp5g.get("actualChannel"))
 
     offloader_mac, offloader_id, offloader = get_offloader(
-        cfg.offloader_mac, ffnodes, site_name
+        cfg.offloader_mac,
+        ffnodes,
+        site_name,
+        allowed_offloader(find_offloader_by_name(ffnodes, site_name), cfg),
     )
     neighbour_macs = [offloader_mac]
 

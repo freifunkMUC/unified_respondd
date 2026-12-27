@@ -334,6 +334,7 @@ class TestGetInfos:
         mock_cfg.ssl_verify = True
         mock_cfg.ssid_regex = ".*freifunk.*"
         mock_cfg.offloader_mac = {}
+        mock_cfg.offloader_exclude = ()
         mock_cfg.fallback_domain = "test_domain"
 
         # Setup scrape
@@ -376,6 +377,7 @@ class TestGetInfos:
         mock_cfg.ssl_verify = True
         mock_cfg.ssid_regex = ".*freifunk.*"
         mock_cfg.offloader_mac = {"testsite": "aa:bb:cc:dd:ee:ff"}
+        mock_cfg.offloader_exclude = ()
         mock_cfg.fallback_domain = "test_domain"
 
         # Setup scrape
@@ -469,6 +471,7 @@ class TestGetInfos:
         mock_cfg.ssl_verify = True
         mock_cfg.ssid_regex = ".*freifunk.*"
         mock_cfg.offloader_mac = {}
+        mock_cfg.offloader_exclude = ()
         mock_cfg.fallback_domain = "test_domain"
 
         # Setup scrape
@@ -518,6 +521,7 @@ class TestGetInfos:
         mock_cfg.ssl_verify = True
         mock_cfg.ssid_regex = ".*freifunk.*"
         mock_cfg.offloader_mac = {}
+        mock_cfg.offloader_exclude = ()
         mock_cfg.fallback_domain = "test_domain"
 
         # Setup scrape
@@ -583,8 +587,17 @@ def controller():
         yield controller
 
 
-def infos():
-    cfg = Mock(ssid_regex="freifunk", offloader_mac={}, fallback_domain="x")
+def infos(**kwargs):
+    cfg = Mock(
+        **{
+            "ssid_regex": "freifunk",
+            "offloader_mac": {},
+            "fallback_domain": "x",
+            "offloader_autodetect": True,
+            "offloader_exclude": (),
+            **kwargs,
+        }
+    )
     return get_infos(cfg).accesspoints
 
 
@@ -652,6 +665,59 @@ def test_offloader_of_each_ap(controller):
     ]
     with patch("unified_respondd.backends.unifi.scrape", return_value={"nodes": nodes}):
         aps = infos()
+        excluded = infos(offloader_exclude=("02:00:00:00:00:a2",))
+        off = infos(offloader_autodetect=False)
+        by_hand = infos(
+            offloader_autodetect=False,
+            offloader_exclude=("02:00:00:00:00:a2",),
+            offloader_mac={"A": "02:00:00:00:00:a2"},
+        )
+    assert [ap.domain_code for ap in excluded] == ["d1", "x", "x"]
+    assert [ap.domain_code for ap in off] == ["x", "x", "x"]
+    assert [ap.domain_code for ap in by_hand] == ["d2", "d2", "d2"]
     assert [ap.domain_code for ap in aps] == ["d1", "d2", "x"]
     assert [ap.gateway_nexthop for ap in aps] == ["0200000000a1", "0200000000a2", None]
     assert aps[0].neighbour_macs == ["02:00:00:00:00:a1"]
+
+
+UNIFI_CONFIG = {
+    "controller_url": "unifi.example.org",
+    "controller_port": 8443,
+    "username": "user",
+    "password": "secret",
+    "ssid_regex": "freifunk",
+    "offloader_mac": {},
+    "nodelist": "https://map.example.org/meshviewer.json",
+    "version": "v5",
+    "ssl_verify": True,
+}
+
+
+def test_offloader_settings():
+    cfg = ControllerConfig.from_dict(UNIFI_CONFIG)
+    assert (cfg.offloader_autodetect, cfg.offloader_exclude) == (True, ())
+    cfg = ControllerConfig.from_dict(
+        {
+            **UNIFI_CONFIG,
+            "offloader_autodetect": False,
+            "offloader_exclude": ["02:00:00:00:00:AA"],
+        }
+    )
+    assert cfg.offloader_autodetect is False
+    assert cfg.offloader_exclude == ("02:00:00:00:00:aa",)
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("ssl_verify", None),
+        ("offloader_autodetect", None),
+        ("offloader_autodetect", "no"),
+        ("offloader_exclude", "02:00:00:00:00:01"),
+        ("offloader_exclude", ["some name"]),
+        ("offloader_exclude", [20000000001]),
+    ],
+)
+def test_unclear_settings_are_refused(key, value):
+    with pytest.raises(ValueError, match=key):
+        ControllerConfig.from_dict({**UNIFI_CONFIG, key: value})

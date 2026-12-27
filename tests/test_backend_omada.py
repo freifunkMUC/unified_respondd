@@ -345,6 +345,32 @@ class TestGetInfos:
         error.assert_called_once()
 
 
+class TestDetectedOffloader:
+    MAC = "02:00:00:00:00:77"
+    NODES = {"nodes": [{"hostname": "ff-parish-hall-1", "mac": MAC, "domain": "found"}]}
+
+    def domain(self, **settings):
+        cfg = ControllerConfig.from_dict(
+            {**OMADA_CONFIG, "offloader_mac": {}, **settings}
+        )
+        site = {"privilege": {"sites": [{"name": "Parish Hall 1"}]}}
+        with (
+            patch.object(FakeOmada, "getCurrentUser", return_value=site),
+            patch.object(
+                FakeOmada, "getSiteDevices", return_value=DEVICES["Site A"][:1]
+            ),
+            patch.object(omada, "scrape", return_value=self.NODES),
+        ):
+            [ap] = get_infos(cfg).accesspoints
+        return ap.domain_code
+
+    def test_by_the_name_of_the_site(self, fake_omada):
+        fallback = OMADA_CONFIG.get("fallback_domain", "omada_respondd_fallback")
+        assert self.domain() == "found"
+        assert self.domain(offloader_autodetect=False) == fallback
+        assert self.domain(offloader_exclude=[self.MAC]) == fallback
+
+
 class TestConfigIntegration:
     def test_backend_selection(self):
         from unified_respondd.config import Config

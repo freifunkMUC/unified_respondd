@@ -54,6 +54,29 @@ def check_ssl_verify(value):
     return value
 
 
+def check_bool(cfg, key, default):
+    """This function returns an optional switch of the configuration."""
+    value = cfg.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} must be true or false")
+    return value
+
+
+def check_macs(cfg, key):
+    """This function returns an optional list of MACs of the configuration, lower case."""
+    value = cfg.get(key) or []
+    if not isinstance(value, list) or not all(
+        re.fullmatch(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", str(mac).lower())
+        for mac in value
+    ):
+        raise ValueError(f"{key} must be a list of MACs like 02:00:00:00:00:01")
+    return tuple(str(mac).lower() for mac in value)
+
+
+# The firmware base of the nodes this program reports itself
+CONTROLLER_BASES = ("UniFi", "Omada", "UISP")
+
+
 def scrape(url):
     """returns remote json"""
     try:
@@ -62,21 +85,21 @@ def scrape(url):
         logger.error("Error: %s" % (ex))
 
 
-def get_offloader(offloader_macs, ffnodes, site_name, gateway_mac=None):
+def get_offloader(offloader_macs, ffnodes, site_name, detected_mac=None):
     """This function returns the offloader of a site.
     Arguments:
         offloader_macs: The offloader MAC per site name from the configuration.
         ffnodes: The meshviewer.json nodelist.
         site_name: The name of the site in the controller.
-        gateway_mac: The MAC of the default gateway of the AP, if the controller knows it.
-            It is used if the configured offloader is missing or not in the nodelist.
+        detected_mac: The MAC of a node that looks like the offloader. It is used if
+            the configured offloader is missing or not in the nodelist.
     Returns:
         The MAC, the node id and the node of the offloader in the nodelist.
         The node id is None and the node empty if the offloader is not in the nodelist.
         If the AP reaches a Freifunk gateway directly, only the domain is known.
     """
     configured = ((offloader_macs or {}).get(site_name) or "").lower() or None
-    for mac in (configured, (gateway_mac or "").lower()):
+    for mac in (configured, (detected_mac or "").lower()):
         node = _find_node(ffnodes, mac)
         if node is None:
             continue
@@ -85,6 +108,39 @@ def get_offloader(offloader_macs, ffnodes, site_name, gateway_mac=None):
             return configured, None, {"domain": domain} if domain else {}
         return mac, mac.replace(":", ""), node
     return configured, None, {}
+
+
+def allowed_offloader(mac, cfg):
+    """This function returns the MAC of a detected offloader in lower case, None if the
+    configuration does not want it."""
+    mac = (mac or "").lower()
+    if not mac or not cfg.offloader_autodetect or mac in cfg.offloader_exclude:
+        return None
+    return mac
+
+
+# Shorter site names ("Schule") would match nodes of others
+MIN_NAME_LENGTH = 10
+
+
+def find_offloader_by_name(ffnodes, site_name):
+    """This function returns the MAC of the only node whose hostname contains the name of
+    the site, None if there is none or more than one. Only letters and digits count."""
+
+    def plain(name):
+        return re.sub(r"[\W_]", "", str(name or "").lower())
+
+    site_name = plain(site_name)
+    if len(site_name) < MIN_NAME_LENGTH or not isinstance(ffnodes, dict):
+        return None
+    macs = {
+        node.get("mac")
+        for node in ffnodes.get("nodes") or []
+        if site_name in plain(node.get("hostname"))
+        and not node.get("is_gateway")
+        and (node.get("firmware") or {}).get("base") not in CONTROLLER_BASES
+    }
+    return macs.pop() if len(macs) == 1 else None
 
 
 def _find_node(ffnodes, mac):
